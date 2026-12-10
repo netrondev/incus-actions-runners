@@ -1,0 +1,15 @@
+[Unit]
+Description=Ephemeral GitHub Actions runner VM (%i)
+After=network-online.target incus.service
+Wants=network-online.target
+ConditionPathExists=/etc/gh-runners/token
+
+[Service]
+ExecStart=/opt/gh-runners/supervisor.sh %i
+Restart=always
+RestartSec=15
+KillMode=mixed
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

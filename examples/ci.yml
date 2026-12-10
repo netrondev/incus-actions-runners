@@ -1,0 +1,22 @@
+# A workflow for these runners, as plain as it gets (a Rust project).
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+jobs:
+  test:
+    # The cache is kept per workflow file and job name: renaming either starts a new, empty one.
+    name: test
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # target/ is inside the checkout, which is on the job's cache volume: wiping it would
+          # throw the build cache away.
+          clean: false
+      - run: cargo fmt --all --check
+      - run: cargo build -r
+      - run: cargo test -r

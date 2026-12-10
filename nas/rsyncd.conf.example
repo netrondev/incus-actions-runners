@@ -1,0 +1,32 @@
+# conf/rsyncd.conf of the ci-rsync container (host network, port 873). Only the runner hosts may
+# connect; job VMs are kept off the LAN by the hosts and never see the passwords.
+# uid/gid: the owner files get on the storage box (99/100 is nobody/users on Unraid).
+uid = 99
+gid = 100
+use chroot = yes
+reverse lookup = no
+max connections = 8
+log file = /dev/stdout
+transfer logging = yes
+hosts deny = *
+
+# Read-only, for every runner host.
+[ci]
+    path = /data
+    comment = runner images and caches (read-only)
+    list = no
+    read only = yes
+    auth users = runner
+    secrets file = /etc/rsyncd/rsyncd.secrets
+    hosts allow = HOST1_IP HOST2_IP HOST3_IP
+
+# Read-write, for the hosts that publish images and caches.
+[ci-publish]
+    path = /data
+    comment = runner images and caches (publish)
+    list = no
+    read only = no
+    auth users = publish
+    secrets file = /etc/rsyncd/rsyncd.secrets
+    hosts allow = HOST1_IP HOST2_IP
+    incoming chmod = Du=rwx,Dg=rwx,Do=,Fu=rw,Fg=rw,Fo=

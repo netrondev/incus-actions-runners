@@ -1,0 +1,80 @@
+# incus-actions-runners
+
+Self-hosted GitHub Actions runners for a home lab: every job runs in its own throwaway
+[Incus](https://linuxcontainers.org/incus/) virtual machine, with a build cache that survives
+from job to job and is shared between runner machines.
+
+It is a few hundred lines of bash and one systemd unit per runner. There is no controller and no
+Kubernetes.
+
+## How a job runs
+
+1. A systemd service per runner "slot" asks GitHub for a one-job (just-in-time) runner and
+   starts it inside a fresh VM copied from a base image. The copy is a thin snapshot and takes
+   about a second.
+2. When the runner takes a job, the host asks GitHub which job it is, copies that job's cache
+   volume (again a thin snapshot) and attaches it to the VM. A hook holds the job's first step
+   until the cache is mounted, typically 7 seconds.
+3. The job runs as user `runner`, with root through `sudo`. The VM cannot reach your LAN.
+4. When the job ends the VM is deleted. If the job succeeded on trusted code (the merge queue,
+   or a push to a branch you name), its cache volume becomes the new cache for that job;
+   otherwise it is deleted too. A pull request's job reads a cache and never writes one.
+5. With several machines, each updated cache is also sent to a storage box as one archive, and
+   a machine whose own copy is missing or old starts from that.
+
+## What you need
+
+- One or more Linux machines with hardware virtualisation and a spare LVM volume group (or free
+  space in one). Tested on Ubuntu 26.04 with Incus 6.0.5.
+- A GitHub token that may manage self-hosted runners for your organisation or repository.
+- Optional: an NVIDIA GPU to pass through to one slot per machine.
+- Optional: any box that can run an rsync daemon (a NAS), to share caches between machines.
+
+## Quick start
+
+On a new runner machine, as root:
+
+```bash
+git clone https://github.com/netrondev/incus-actions-runners && cd incus-actions-runners
+# 1. Packages, storage pool, network and base image: docs/host-setup.md
+# 2. Scripts, unit and example configuration:
+./host/install.sh
+# 3. Settings and the token:
+editor /etc/gh-runners/config.env /etc/gh-runners/cache.env
+install -m 600 /dev/stdin /etc/gh-runners/token      # paste the token, then Ctrl-D
+# 4. One service per slot; the slot name is the runner's name on GitHub.
+systemctl enable --now gh-runner@myhost
+journalctl -fu gh-runner@myhost                      # expect "[myhost] listening for a job"
+```
+
+Then point a workflow at it: [examples/ci.yml](examples/ci.yml).
+
+## What is where
+
+| Path | What it is |
+|---|---|
+| [host/supervisor.sh](host/supervisor.sh) | The slot loop: runner registration, VM, cache attach, cache update, sharing. |
+| [host/provision-base.sh](host/provision-base.sh) | Builds the base image's contents inside a VM. |
+| [host/install.sh](host/install.sh) | Copies everything into place on a host. |
+| `host/*.example` | `config.env`, `cache.env` and per-slot settings, commented. |
+| [vm/](vm/) | What the host puts in each job VM: the job-started hook, the cache mount script, and a hook that reports out-of-memory kills. |
+| [nas/](nas/) | The rsync daemon container that serves shared caches and images. |
+| [docs/host-setup.md](docs/host-setup.md) | Setting up a machine from nothing. |
+| [docs/caches.md](docs/caches.md) | How the caches work, who may write them, and how they are shared. |
+| [docs/nas.md](docs/nas.md) | The storage box. |
+| [docs/operations.md](docs/operations.md) | Pausing, changing the base image, adding slots, and the problems we hit. |
+
+## What to know before relying on it
+
+- **Jobs are trusted with a VM, not with your network.** A job has root in its VM and the VM is
+  destroyed afterwards. Egress to private address ranges is rejected at the bridge. Read
+  [docs/caches.md](docs/caches.md) for what a malicious pull request can and cannot do.
+- **The cache layout is built around Rust** (`~/.cargo`, `~/.rustup`, and the checkout with its
+  `target/`). [vm/mount.sh](vm/mount.sh) is where to change that.
+- **The package list in `provision-base.sh` is one project's.** Replace it with what your builds
+  need.
+- It runs three machines here; it has not been tried anywhere else.
+
+## Licence
+
+MIT or Apache-2.0, at your choice ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).

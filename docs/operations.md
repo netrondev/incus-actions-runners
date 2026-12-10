@@ -1,0 +1,84 @@
+# Running it
+
+## Day to day
+
+| To do this | Do this |
+|---|---|
+| See what a slot is doing | `journalctl -fu gh-runner@<slot>` (lines starting `[<slot>]` are the supervisor's) |
+| Pause every slot after its current job | `touch /etc/gh-runners/drain` |
+| Pause one slot | `touch /etc/gh-runners/drain-<slot>` |
+| Resume | remove the file |
+| Stop a slot now, job or not | `systemctl stop gh-runner@<slot>` |
+| List the caches | `incus storage volume list runners` |
+| See where a cache came from | `incus storage volume get runners cache-<key> user.sha` (also `user.run`, `user.runner`, `user.event`, `user.run_created`) |
+| Go back one version of a cache | delete `cache-<key>`, rename `cache-<key>-prev` to it |
+| Throw a cache away | `incus storage volume delete runners cache-<key>` (the next job starts from the seed or blank) |
+
+A slot that is already listening has registered its runner: a drain file takes effect after its
+next job. To pause it at once, create the file and `systemctl restart gh-runner@<slot>`.
+
+## Changing the base image
+
+```bash
+touch /etc/gh-runners/drain && systemctl restart 'gh-runner@*'
+incus start base && incus exec base -- bash      # make the change
+incus stop base
+incus snapshot delete base golden && incus snapshot create base golden
+rm /etc/gh-runners/drain
+```
+
+The scripts in `vm/` are not part of the image: the host copies its own
+`/opt/gh-runners/vm/*.sh` into every job VM, so changing them needs only `./host/install.sh`
+and a restart of the slots.
+
+## Changing the supervisor
+
+`./host/install.sh`, then restart the slots while they are idle. A restart during a job kills
+the job's VM.
+
+## What we ran into
+
+**A job's steps all say "The operation was canceled".** A process in the VM was killed for
+memory, and systemd then stopped the whole Incus agent service, runner included. Fixed in the
+base image with `OOMPolicy=continue`. [vm/job-completed.sh](../vm/job-completed.sh) now adds an
+error annotation naming the killed process, and the supervisor logs it on the host.
+
+**A job hangs in "Set up runner" (the job-started hook).** The hook is waiting for the host to
+mount the cache. Look at the slot's journal. The one time it happened here, an `incus storage
+volume create` was waiting on stdin: every `incus` command the supervisor runs from its log
+loop needs `</dev/null`, because that loop's stdin is the runner's output.
+
+**A hook fails the job though it "does nothing".** The runner starts hooks with
+`bash -e -o pipefail`. A `grep` that finds nothing is then fatal. The hooks here begin with
+`set +e +o pipefail`.
+
+**`could not register a runner` with HTTP 422 and 409 in the journal.** GitHub still has a
+runner of this name marked busy, after its VM was destroyed mid-job (a restart of the slot, a
+crash). Cancel the run; if it stays "in progress", force it:
+`gh api -X POST repos/<owner>/<repo>/actions/runs/<id>/force-cancel`. The slot retries every
+minute.
+
+**`Create instance from copy: LVM volume already exists "job-<slot>"`.** A thin volume left
+behind without an Incus record. Stop the slot, then:
+
+```bash
+umount /var/lib/incus/devices/job-<slot>/config.mount
+lvremove -y <vg>/virtual-machines_job--<slot>        # dashes in the name are doubled
+rmdir /var/lib/incus/devices/job-<slot>/config.mount /var/lib/incus/devices/job-<slot>
+```
+
+**A VM does not start: `-spice ... Perhaps you want to install qemu-...`.** Install
+`qemu-system-modules-spice` (and the other qemu packages in the setup guide).
+
+**The thin pool's metadata fills up.** The pool Incus creates has about 92 MB of it. Create the
+pool yourself with `--poolmetadatasize 2G` (setup guide, step 2).
+
+**`<host>.local` stops resolving.** avahi announced the host on the VM bridge too, saw a
+"conflict" with itself and renamed the host `<host>-2`. Set `allow-interfaces=<lan-if>` in
+`/etc/avahi/avahi-daemon.conf`.
+
+**The host shows nearly all memory used while idle.** A VM with a passed-through GPU has its
+whole `VM_MEMORY` reserved from the start. It is not a leak.
+
+**Cache uploads fail with `failed to set permissions on ".../."`.** See the Unraid notes in
+[nas.md](nas.md).
