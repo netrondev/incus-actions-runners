@@ -69,9 +69,15 @@ incus launch images:ubuntu/resolute/cloud base --vm \
   -c security.secureboot=false -c limits.cpu=8 -c limits.memory=8GiB </dev/null
 incus file push host/provision-base.sh base/root/
 incus exec base -- /root/provision-base.sh
+incus exec base -- truncate -s 0 /etc/machine-id
 incus stop base
 incus snapshot create base golden
 ```
+
+The `truncate` matters on a host with more than one slot. A booted image has a machine-id, the
+VM's DHCP client ID is made from it, and every copy of the snapshot would ask the bridge for the
+same address. With the file empty, each job VM makes its own ID on its first boot. Empty it
+again every time `base` has been started (see [operations.md](operations.md)).
 
 [host/provision-base.sh](../host/provision-base.sh) installs packages, creates the `runner` user
 (uid 1001, with sudo), a 16 GB swap file, rustup and the runner. Edit its package list first.

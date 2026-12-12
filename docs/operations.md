@@ -22,6 +22,7 @@ next job. To pause it at once, create the file and `systemctl restart gh-runner@
 ```bash
 touch /etc/gh-runners/drain && systemctl restart 'gh-runner@*'
 incus start base && incus exec base -- bash      # make the change
+incus exec base -- truncate -s 0 /etc/machine-id # each job VM makes its own (see below)
 incus stop base
 incus snapshot delete base golden && incus snapshot create base golden
 rm /etc/gh-runners/drain
@@ -57,6 +58,15 @@ runner of this name marked busy, after its VM was destroyed mid-job (a restart o
 crash). Cancel the run; if it stays "in progress", force it:
 `gh api -X POST repos/<owner>/<repo>/actions/runs/<id>/force-cancel`. The slot retries every
 minute.
+
+**Uploads stall, DNS lookups and `git fetch` time out, on a host with two slots.** Both job VMs
+have the same address (`incus list` shows it twice; `incus network list-leases incusbr0` shows
+one lease). The snapshot was taken from an image with a machine-id in it: the DHCP client ID
+comes from the machine-id, so every copy gets the same lease, and the two VMs take each other's
+packets. Here a 95 MB artifact upload stalled every time, while the same upload from the host
+went through. Empty `/etc/machine-id` in `base` and take the snapshot again (above). A VM that
+is already listening keeps its address until its next job; `incus delete -f job-<slot>` on an
+idle one makes the slot start a fresh VM at once.
 
 **`Create instance from copy: LVM volume already exists "job-<slot>"`.** A thin volume left
 behind without an Incus record. Stop the slot, then:
