@@ -7,6 +7,12 @@ from job to job and is shared between runner machines.
 It is a few hundred lines of bash and one systemd unit per runner. There is no controller and no
 Kubernetes.
 
+[![Timelapse of three runner machines working through a night of jobs](timelapse/timelapse.gif)](timelapse/timelapse.mp4)
+
+Three runner machines over one night, about eight hours at a frame a minute
+([full-resolution video](timelapse/timelapse.mp4), 15 seconds). The web console on screen is not
+part of this repository.
+
 ## How a job runs
 
 1. A systemd service per runner "slot" asks GitHub for a one-job (just-in-time) runner and
