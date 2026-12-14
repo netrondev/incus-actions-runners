@@ -70,4 +70,5 @@ rsync --password-file=/etc/gh-runners/nas-runner.secret rsync://runner@NAS_IP/ci
 caches/<key>/head                 which archive is current, from which run and machine
 caches/<key>/<run time>-<sha>.tar.zst
 golden/                           base images, when you copy one between machines by hand
+models/                           AI models the runner console saved (console/README.md)
 ```

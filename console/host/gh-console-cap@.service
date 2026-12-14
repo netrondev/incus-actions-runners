@@ -1,0 +1,11 @@
+# The internet cap of the VMs on bridge %i, set again whenever the bridge appears (after a reboot).
+[Unit]
+Description=Internet cap for VMs on %i
+After=sys-subsystem-net-devices-%i.device
+
+[Service]
+Type=oneshot
+ExecStart=/opt/gh-runners/console-helper.sh cap-apply %i
+
+[Install]
+WantedBy=sys-subsystem-net-devices-%i.device

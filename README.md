@@ -59,6 +59,7 @@ Then point a workflow at it: [examples/ci.yml](examples/ci.yml).
 | `host/*.example` | `config.env`, `cache.env` and per-slot settings, commented. |
 | [vm/](vm/) | What the host puts in each job VM: the job-started hook, the cache mount script, and a hook that reports out-of-memory kills. |
 | [nas/](nas/) | The rsync daemon container that serves shared caches and images. |
+| [console/](console/) | Optional: a local web page to watch and pause the runners, lend a GPU to Ollama or ComfyUI, cap the VMs' internet, set what they may reach, and run untrusted code in a sandbox VM. |
 | [docs/host-setup.md](docs/host-setup.md) | Setting up a machine from nothing. |
 | [docs/caches.md](docs/caches.md) | How the caches work, who may write them, and how they are shared. |
 | [docs/nas.md](docs/nas.md) | The storage box. |

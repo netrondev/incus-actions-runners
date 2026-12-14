@@ -37,6 +37,24 @@ and a restart of the slots.
 `./host/install.sh`, then restart the slots while they are idle. A restart during a job kills
 the job's VM.
 
+## Installing packages on a host
+
+Ubuntu's `needrestart` restarts services after a package is installed, Incus among them. That cuts
+off every running job, and can take five minutes. Hold it back:
+
+```bash
+NEEDRESTART_SUSPEND=1 apt-get install -y <package>
+```
+
+Automatic updates (`unattended-upgrades`) can do the same at any time. To keep `needrestart` away from
+Incus (not in use on our machines yet, so not tried):
+
+```bash
+echo '$nrconf{override_rc}{qr(^incus)} = 0;' > /etc/needrestart/conf.d/incus.conf
+```
+
+Then restart Incus yourself after its updates, with the slots paused.
+
 ## What we ran into
 
 **A job's steps all say "The operation was canceled".** A process in the VM was killed for
@@ -76,6 +94,9 @@ umount /var/lib/incus/devices/job-<slot>/config.mount
 lvremove -y <vg>/virtual-machines_job--<slot>        # dashes in the name are doubled
 rmdir /var/lib/incus/devices/job-<slot>/config.mount /var/lib/incus/devices/job-<slot>
 ```
+
+**A runner drops out with `websocket: close 1006 (abnormal closure)`.** Incus was restarted under it,
+here by `needrestart` (above). The slot starts a new VM by itself; a job that was running is lost.
 
 **A VM does not start: `-spice ... Perhaps you want to install qemu-...`.** Install
 `qemu-system-modules-spice` (and the other qemu packages in the setup guide).
