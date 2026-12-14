@@ -32,6 +32,19 @@ The scripts in `vm/` are not part of the image: the host copies its own
 `/opt/gh-runners/vm/*.sh` into every job VM, so changing them needs only `./host/install.sh`
 and a restart of the slots.
 
+### Giving the new image to another host
+
+Export and import as in [host-setup.md](host-setup.md), step 4, but under a new name (`base2`), so the
+image in use stays as the way back. This can be done while a job runs; the import took 40 minutes
+beside one here. Then:
+
+```bash
+incus snapshot create base2 golden
+touch /etc/gh-runners/drain                                         # and wait for the job to end
+sed -i 's|^GOLDEN=.*|GOLDEN=base2/golden|' /etc/gh-runners/config.env
+systemctl restart 'gh-runner@*' && rm /etc/gh-runners/drain           # the supervisor reads it at its start
+```
+
 ## Changing the supervisor
 
 `./host/install.sh`, then restart the slots while they are idle. A restart during a job kills
