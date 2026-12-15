@@ -5,6 +5,7 @@
 #   logs <slot>|gpu        the last lines of a slot's, or of the GPU switch's, journal
 #   pause <slot>           no new jobs: at once when the slot is idle, else after its current job
 #   resume <slot>
+#   restart <slot>         start its supervisor again (a new one) between jobs; paused or not, it stays as it was
 #   gpu-run                give the GPU to a container; its description (JSON) is on stdin
 #   gpu-release            give the GPU back to the runner slot
 #   cap <MB/s>             how fast each VM may use the internet
@@ -539,6 +540,33 @@ resume() {
   echo "resumed"
 }
 
+# Restarting a slot's supervisor, to load a new one, without cutting off a job and without changing
+# whether the slot takes jobs. A slot that isn't paused is paused for it, and marked so that it is
+# resumed afterwards; a slot you paused stays paused. Pausing or resuming it yourself meanwhile wins.
+RESTART_UNIT=gh-console-restart
+restart() {
+  local slot=$1
+  if ! draining "$slot"; then
+    pause "$slot" >/dev/null || return 1
+    mkdir -p "$LIB"; touch "$LIB/restart-resume-$slot"
+  fi
+  systemctl stop "$RESTART_UNIT@$slot" 2>/dev/null; systemctl reset-failed "$RESTART_UNIT@$slot" 2>/dev/null
+  systemd-run --quiet --unit="$RESTART_UNIT@$slot" --collect "$SELF" restart-apply "$slot" || die "could not start the restart"
+  if [ -e "$LIB/restart-resume-$slot" ]; then echo "restarting after the current job, then taking jobs again"
+  else echo "restarting after the current job; it stays paused"; fi
+}
+restart_apply() {
+  local slot=$1
+  while :; do
+    draining "$slot" || { rm -f "$LIB/restart-resume-$slot"; echo "$slot was resumed meanwhile; not restarted"; return 0; }
+    [ -z "$(vm_state "job-$slot")" ] && [ "$(slot_activity "$slot" | cut -d' ' -f1)" = drained ] && break
+    sleep 15
+  done
+  systemctl restart "gh-runner@$slot" || die "could not restart gh-runner@$slot"
+  if [ -e "$LIB/restart-resume-$slot" ]; then rm -f "$LIB/restart-resume-$slot"; resume "$slot" >/dev/null && echo "restarted; taking jobs again"
+  else echo "restarted; still paused"; fi
+}
+
 phase() { mkdir -p "$RUN"; printf '%s' "$*" > "$RUN/gpu.phase.new"; mv "$RUN/gpu.phase.new" "$RUN/gpu.phase"; echo "$*"; }
 fail() { phase "failed: $*"; exit 1; }
 start_switch() {
@@ -721,8 +749,10 @@ case "${1:-}" in
     if [ "${2:-}" = gpu ]; then journalctl -u "$UNIT" -n 200 -o short-iso --no-pager
     elif [ "${2:-}" = sandbox ]; then journalctl -u "$BOX_UNIT" -n 200 -o short-iso --no-pager
     else need_slot "${2:-}"; journalctl -u "gh-runner@$2" -n 200 -o short-iso --no-pager; fi ;;
-  pause) need_slot "${2:-}"; pause "$2" ;;
-  resume) need_slot "${2:-}"; resume "$2" ;;
+  pause) need_slot "${2:-}"; rm -f "$LIB/restart-resume-$2"; pause "$2" ;;   # yours: a restart must not undo it
+  resume) need_slot "${2:-}"; rm -f "$LIB/restart-resume-$2"; resume "$2" ;;
+  restart) need_slot "${2:-}"; restart "$2" ;;
+  restart-apply) need_slot "${2:-}"; restart_apply "$2" ;;
   gpu-run) gpu_run ;;
   gpu-apply) gpu_apply ;;
   store) [ -s "$LIB/workload.json" ] || die "nothing runs on the GPU"; nas_can WRITE || die "this machine may not write to the NAS"; stop_store; start_store && echo "saving to the NAS" ;;
@@ -747,5 +777,5 @@ case "${1:-}" in
   sandbox-shell) need_box; exec incus exec "$BOX" -t -- su -l ubuntu ;;
   sandbox-put) need_box; exec incus exec "$BOX" -T -- su -l ubuntu -c 'tar -xzf - && echo "copied to the home folder"' ;;
   cap-apply) if [ -n "${2:-}" ]; then cap_apply "$2"; else cap_all; fi ;;
-  *) die "usage: console-helper.sh status | cap <MB/s> | cap-apply [bridge] | net <jobs|gpu|sandbox> | net-apply | sandbox-<create|start|stop|wipe|delete|shell|put> | logs <slot>|gpu | pause <slot> | resume <slot> | gpu-run | gpu-release" ;;
+  *) die "usage: console-helper.sh status | cap <MB/s> | cap-apply [bridge] | net <jobs|gpu|sandbox> | net-apply | sandbox-<create|start|stop|wipe|delete|shell|put> | logs <slot>|gpu | pause <slot> | resume <slot> | restart <slot> | gpu-run | gpu-release" ;;
 esac

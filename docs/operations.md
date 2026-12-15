@@ -48,7 +48,9 @@ systemctl restart 'gh-runner@*' && rm /etc/gh-runners/drain           # the supe
 ## Changing the supervisor
 
 `./host/install.sh`, then restart the slots while they are idle. A restart during a job kills
-the job's VM.
+the job's VM. With the console's helper installed, `console-helper.sh restart <slot>` waits for the
+slot's job to end, restarts it, and leaves it paused if it was paused: don't follow a restart with a
+resume by hand, or a slot someone paused starts taking jobs again.
 
 ## Installing packages on a host
 

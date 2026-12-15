@@ -20,6 +20,7 @@ H() { bash host/console-helper.sh "$@" 2>&1 || true; }
 cat > "$T/bin/systemctl" <<'S'
 #!/bin/bash
 case "$*" in
+  "restart gh-runner@"*) echo "${@: -1}" >> "$T/restarted" ;;
   list-unit*) for f in "$T"/journal/*; do echo "gh-runner@${f##*/}.service loaded active running"; done ;;
   "show -p MainPID"*) cat "$T/pid-$(sed 's/.*@//' <<<"${@: -1}")" ;;
   is-active*gh-runner*) echo active ;;
@@ -111,7 +112,7 @@ chmod +x "$T"/bin/*
 reset() {
   local kind=$1 s; shift
   kill $(cat "$T"/pid-* 2>/dev/null) 2>/dev/null
-  rm -rf "$T"/{etc,vms,journal,lib,run,nets,acls,wrong,cut,clean,setup-acl,proxy,proxy-on,proxy-broken,proxy.log,ready,deleted,switches,incus.log,incus-fail,github-busy} "$T"/pid-*
+  rm -rf "$T"/{restarted,etc,vms,journal,lib,run,nets,acls,wrong,cut,clean,setup-acl,proxy,proxy-on,proxy-broken,proxy.log,ready,deleted,switches,incus.log,incus-fail,github-busy} "$T"/pid-*
   mkdir -p "$T"/{etc,vms,journal,nets,acls}
   echo '{"config":{"ipv4.address":"10.77.0.1/24","security.acls":"runner-egress","security.acls.default.egress.action":"allow"}}' > "$T/nets/incusbr0.json"
   printf 'GH_SCOPE=orgs/x\nGOLDEN=base/golden\nLABELS=self-hosted,linux\nVM_CPU=8\nVM_MEMORY=24GiB\n' > "$T/etc/config.env"
@@ -150,6 +151,15 @@ reset old a
 ok "an old supervisor with one slot uses the host's drain file" 'H pause a >/dev/null; [ -e "$T/etc/drain" ]'
 reset old a b
 ok "an old supervisor with two slots is refused" 'H pause a | grep -q "update it first" && [ ! -e "$T/etc/drain" ]'
+reset new a b; H pause a >/dev/null
+ok "restarting a slot you paused keeps it paused" 'H restart a | grep -q "stays paused" && H restart-apply a | grep -q "still paused" && grep -qx gh-runner@a "$T/restarted" && [ -e "$T/etc/drain-a" ]'
+rm -f "$T/restarted"
+ok "an idle slot that takes jobs is restarted and takes jobs again" 'H restart b | grep -q "taking jobs again" && [ -e "$T/etc/drain-b" ] && H restart-apply b | grep -q "taking jobs again" && grep -qx gh-runner@b "$T/restarted" && [ ! -e "$T/etc/drain-b" ] && [ ! -e "$T/lib/restart-resume-b" ]'
+reset new a b; busy a
+ok "a busy slot is restarted only after its job" 'H restart a | grep -q "after the current job, then" && [ -e "$T/vms/job-a" ] && [ ! -e "$T/restarted" ]'
+ok "  and pausing it yourself meanwhile keeps it paused" 'H pause a >/dev/null; rm "$T/vms/job-a"; echo "300 h s: [a] draining: no new runner" >> "$T/journal/a"; H restart-apply a | grep -q "still paused" && [ -e "$T/etc/drain-a" ]'
+reset new a b; H restart a >/dev/null
+ok "resuming it yourself meanwhile cancels the restart" 'H resume a >/dev/null; H restart-apply a | grep -q "not restarted" && [ ! -e "$T/restarted" ]'
 ok "unknown and odd slot names are refused" 'H pause nope | grep -q "no runner slot" && H pause "a;id" | grep -q "bad slot"'
 
 reset new a b

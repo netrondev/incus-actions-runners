@@ -25,6 +25,11 @@ Pausing writes the supervisor's `drain-<slot>` file. A slot that is already list
 take one more job, so the helper first deletes its runner on GitHub, which GitHub refuses when the
 runner has a job. Only after that succeeds does it remove the idle VM. A running job is never cut off.
 
+A pause is kept until you resume the slot: nothing the console or the helper does by itself resumes it.
+`console-helper.sh restart <slot>` loads a new supervisor between jobs and leaves the slot paused or
+taking jobs, as it was. The same goes for the GPU: `Back to runner` resumes the slot only if the switch
+paused it.
+
 ## GPUs
 
 `Use for AI` pauses the slot that has `GPU_PCI`, waits for its job to end, and starts `gpu-vm`: a
