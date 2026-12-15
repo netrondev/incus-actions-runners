@@ -111,6 +111,10 @@ rmdir /var/lib/incus/devices/job-<slot>/config.mount /var/lib/incus/devices/job-
 **A runner drops out with `websocket: close 1006 (abnormal closure)`.** Incus was restarted under it,
 here by `needrestart` (above). The slot starts a new VM by itself; a job that was running is lost.
 
+**A job says "ci-cache: the host did not answer in 900s" and builds without a cache.** Fixed: the host
+gave up after a minute when GitHub's "Set up job" step (which downloads the job's actions) was slow,
+and the hook then waited its whole 15 minutes for nothing.
+
 **A VM does not start: `-spice ... Perhaps you want to install qemu-...`.** Install
 `qemu-system-modules-spice` (and the other qemu packages in the setup guide).
 
