@@ -64,14 +64,24 @@ setting() {  # slot NAME
   ( set +u; . "$ETC/config.env"; [ -f "$ETC/$1.env" ] && . "$ETC/$1.env"; printf %s "${!2:-}" ) 2>/dev/null
 }
 gpu_slot() { local s; for s in $(all_slots); do [ -n "$(setting "$s" GPU_PCI)" ] && { echo "$s"; return; }; done; return 1; }
-# Every VM with its state, for `status`. Incus doesn't answer while a VM with a GPU starts (half a
-# minute), so this waits a little and then gives what it knew last.
-instances() {
+# A list from Incus, for `status`. Incus doesn't answer while a VM with a GPU starts (half a minute),
+# so this waits a little and then gives what it knew last.
+incus_list() {  # NAME SECONDS PATH FILTER
   local now
-  if now=$(timeout 4 incus query '/1.0/instances?recursion=1' 2>/dev/null | jq -ce 'map({name, status, config:(.config|{"volatile.eth0.hwaddr"})})') && [ -n "$now" ]; then
-    mkdir -p "$RUN"; printf '%s' "$now" > "$RUN/instances.$$" && mv "$RUN/instances.$$" "$RUN/instances.json"
+  if now=$(timeout "$2" incus query "$3" 2>/dev/null | jq -ce "$4") && [ -n "$now" ]; then
+    mkdir -p "$RUN"; printf '%s' "$now" > "$RUN/$1.$$" && mv "$RUN/$1.$$" "$RUN/$1.json"
     printf '%s' "$now"
-  else cat "$RUN/instances.json" 2>/dev/null || echo '[]'; fi
+  else cat "$RUN/$1.json" 2>/dev/null || echo '[]'; fi
+}
+# Every instance with its state and size. A VM without limits gets 1 CPU and 1 GiB.
+instances() {
+  incus_list instances 4 '/1.0/instances?recursion=1' '
+    def bytes: (capture("^(?<n>[0-9]+)(?<k>[kKMGTPE]?)(?<i>i?)B?$")
+      | (.n|tonumber) * pow(if .i == "i" then 1024 else 1000 end; {"":0,k:1,K:1,M:2,G:3,T:4,P:5,E:6}[.k]))? // null;
+    def cpus: (if test("^[0-9]+$") then tonumber else [splits(",")|split("-")|map(tonumber)|last - first + 1]|add end)? // null;
+    map(((if .type == "virtual-machine" then {"limits.cpu":"1", "limits.memory":"1GiB"} else {} end) + .expanded_config) as $c
+      | {name, type, status:(.status|if . == "Ready" then "Running" else . end), since:.last_used_at,
+         cpu:($c["limits.cpu"]|cpus), memory:($c["limits.memory"]|bytes), config:(.config|{"volatile.eth0.hwaddr"})})'
 }
 known_state() { jq -r --arg n "$1" '.[]|select(.name == $n).status|ascii_upcase' <<<"$INSTANCES"; }
 vm_state() { if [ -n "${BOX_FAST:-}" ]; then known_state "$1"; return; fi; incus list "^$1\$" -c s -f csv 2>/dev/null | head -1; }   # RUNNING, STOPPED or nothing
@@ -147,7 +157,7 @@ cap_status() {
     usage=$(jq -c --argjson o "$one" '. + [$o]' <<<"$usage")
   done
   jq -cn --argjson c "$(cap)" --argjson on "$on" --argjson u "$usage" --argjson t "$(cut -d' ' -f1 /proc/uptime)" \
-    --argjson i "$INSTANCES" --arg leases "$(cat "$LEASES"/*/dnsmasq.leases 2>/dev/null)" '
+    --argjson i "$INSTANCES" --arg leases "$(cat "$LEASES"/{"$JOB_NET","$GPU_NET","$BOX_NET"}/dnsmasq.leases 2>/dev/null)" '
     def hex: . as $n | "0123456789abcdef" as $h | ($n / 16 | floor) as $a | $h[$a:$a+1] + $h[$n % 16:$n % 16 + 1];
     {cap:$c, in_force:$on, clock:$t, vms:[$i[] | select(.status == "Running") | .name as $name
       | .config["volatile.eth0.hwaddr"] as $mac | [$leases|split("\n")[]|split(" ")|select(.[1] == $mac)|.[2]][0] | select(. != null)
@@ -457,8 +467,23 @@ store_status() {
   jq -cn --arg s "$state" --argjson d "${done:-0}" --argjson t "${total:-0}" --argjson c "$(cut -d' ' -f1 /proc/uptime)" '{state:$s, file:"store", done:$d, total:$t, clock:$c}'
 }
 
+# Every other instance on the host, made by hand or a template: only shown. What they use takes a second
+# list, when one of them runs: Incus asks inside every VM for it, and one that stops, hangs or starts
+# with a GPU holds that up. Their state never waits for it.
+others_status() {  # SLOTS GPU SANDBOX, as in the status
+  local others used='[]'
+  others=$(jq -c --argjson s "$1" --argjson g "$2" --argjson b "$3" --arg gvm "$GPU_VM" --arg box "$BOX" '
+    ([$s[]|"job-" + .name] + [if $g then $gvm else empty end, if ($b.state // "none") != "none" then $box else empty end]) as $shown
+    | map(select(.name|IN($shown[])|not)|del(.config)) | sort_by(.status != "Running")' <<<"$INSTANCES") || return
+  jq -e 'any(.status == "Running")' <<<"$others" >/dev/null && used=$(incus_list usage 2 '/1.0/instances?recursion=2' '
+    map(((.expanded_devices // {} | to_entries[] | select(.value.path == "/").key) // "") as $root
+      | {name} + (.state | {mem_used:.memory.usage, mem_total:.memory.total, disk_used:.disk[$root].usage, disk_total:.disk[$root].total}))')
+  jq -c --argjson u "$used" 'INDEX($u[]; .name) as $use
+    | map(if .status == "Stopped" then . else . + $use[.name] | .memory //= .mem_total | del(.mem_total) end)' <<<"$others"
+}
+
 status() {
-  local out slot act state since detail unit drain vm gslot workload='null' phase="" psince=0 gpu='null' stats="" dl=null helper=0
+  local out slot act state since detail unit drain vm gslot workload='null' phase="" psince=0 gpu='null' stats="" dl=null helper=0 box
   [ -f "$SELF" ] && helper=$(sed -n 's/^VERSION=//p' "$SELF" | head -1)
   local slotjson='[]'
   INSTANCES=$(instances)
@@ -488,9 +513,10 @@ status() {
         stats:(if $st == "" then null else ($st|split(",")|map(tonumber? // null)|{util:.[0],mem_used:.[1],mem_total:.[2],temp:.[3],watts:.[4]}) end)}')
   fi
   out=$(timeout 4 incus query /1.0/storage-pools/runners/resources 2>/dev/null) || out=null
+  box=$(box_status || echo null)
   jq -cn --argjson v "$VERSION" --argjson h "${helper:-0}" --argjson s "$slotjson" --argjson g "$gpu" --argjson net "$(cap_status || echo null)" --argjson pool "${out:-null}" \
-    --argjson access "$(access_status || echo null)" --argjson box "$(box_status || echo null)" \
-    '{version:$v, installed:$h, slots:$s, gpu:$g, net:$net, pool:($pool.space // null), access:$access, sandbox:$box}'
+    --argjson access "$(access_status || echo null)" --argjson box "$box" --argjson others "$(others_status "$slotjson" "$gpu" "$box" || echo null)" \
+    '{version:$v, installed:$h, slots:$s, gpu:$g, net:$net, pool:($pool.space // null), access:$access, sandbox:$box, others:$others}'
 }
 
 # GitHub, with the host's own token, exactly as the supervisor uses it.

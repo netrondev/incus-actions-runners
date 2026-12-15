@@ -15,6 +15,10 @@ It needs `ssh` access to the machines with a key, and the GitHub CLI (`gh`) logg
 helper installed it only watches, and that needs passwordless sudo on the runner hosts; the helper's
 installer sets up sudo for that one script instead.
 
+A machine's panel also lists every other Incus VM and container on it, such as ones you made by hand:
+its size, how long it has been up and what it uses. These are only to look at. Stopped ones, such as
+the base images, share one line.
+
 **Customize** moves, resizes, renames and hides panels, and sets the theme, spacing, columns and
 notes. The default theme, Mono, is grey with color for state: green for
 fine, blue for paused, amber for under way or filling up, red for wrong. Original and Modern are more colorful. The layout is saved in `settings.json` beside the config file. Every action and error is logged to `console.log` there.

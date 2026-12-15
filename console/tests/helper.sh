@@ -54,8 +54,9 @@ echo "$*" >> "$T/incus.log"
 case "$1 $2" in
   "list ^"*) n=${2#^}; cat "$T/vms/${n%\$}" 2>/dev/null ;;
   "list "*) echo '[]' ;;
-  "query /1.0/instances"*) [ -e "$T/incus-slow" ] && sleep 30
-    (cd "$T/vms"; for n in *; do [ -f "$n" ] && echo "$n $(cat "$n")"; done) | jq -Rc '[inputs] | map(split(" ")|{name:.[0], status:(.[1]|ascii_downcase), config:{"volatile.eth0.hwaddr":"10:66:6a:00:00:01"}, state:null})' -n 2>/dev/null | jq -c 'map(select(.name))|map(.status |= (.[0:1]|ascii_upcase) + .[1:])' ;;
+  "query /1.0/instances"*) { [ -e "$T/incus-slow" ] || { [ -e "$T/inside-slow" ] && [[ "$2" = *=2 ]]; }; } && sleep 30
+    (cd "$T/vms"; for n in *; do [ -f "$n" ] && echo "$n $(cat "$n")"; done) | jq -Rc '[inputs] | map(split(" ")|{name:.[0], status:(.[1]|ascii_downcase), config:{"volatile.eth0.hwaddr":"10:66:6a:00:00:01"}, state:null})' -n 2>/dev/null | jq -c 'map(select(.name))|map(.status |= (.[0:1]|ascii_upcase) + .[1:])' \
+      | jq -c --arg q "$2" --argjson mine "$(cat "$T/mine.json" 2>/dev/null || echo '[]')" '. + $mine | if $q|endswith("=2") then . else map(del(.state)) end' ;;
   "query /1.0/networks/"*) cat "$T/nets/${2##*/}.json" ;;
   "query /1.0/network-acls/"*) cat "$T/acls/${2##*/}" ;;
   "query "*) echo '{"space":{"total":100,"used":5}}' ;;
@@ -112,7 +113,7 @@ chmod +x "$T"/bin/*
 reset() {
   local kind=$1 s; shift
   kill $(cat "$T"/pid-* 2>/dev/null) 2>/dev/null
-  rm -rf "$T"/{restarted,etc,vms,journal,lib,run,nets,acls,wrong,cut,clean,setup-acl,proxy,proxy-on,proxy-broken,proxy.log,ready,deleted,switches,incus.log,incus-fail,github-busy} "$T"/pid-*
+  rm -rf "$T"/{mine.json,inside-slow,restarted,etc,vms,journal,lib,run,nets,acls,wrong,cut,clean,setup-acl,proxy,proxy-on,proxy-broken,proxy.log,ready,deleted,switches,incus.log,incus-fail,github-busy} "$T"/pid-*
   mkdir -p "$T"/{etc,vms,journal,nets,acls}
   echo '{"config":{"ipv4.address":"10.77.0.1/24","security.acls":"runner-egress","security.acls.default.egress.action":"allow"}}' > "$T/nets/incusbr0.json"
   printf 'GH_SCOPE=orgs/x\nGOLDEN=base/golden\nLABELS=self-hosted,linux\nVM_CPU=8\nVM_MEMORY=24GiB\n' > "$T/etc/config.env"
@@ -227,6 +228,32 @@ rm "$T/nas-down"
 reset new a; H status >/dev/null; touch "$T/incus-slow"; START=$SECONDS
 ok "status does not wait for a VM that is starting" 'H status | jq -e ".slots[0].vm == \"RUNNING\" and .net.vms[0].name == \"job-a\"" && [ $((SECONDS - START)) -lt 12 ]'
 rm "$T/incus-slow"
+
+# --- The other instances ---
+others() { H status | jq -e ".others|$1"; }
+reset new a b; mkdir "$T/lib"; touch "$T/lib/sandbox-ready"; echo RUNNING > "$T/vms/sandbox"; echo STOPPED > "$T/vms/gpu-vm"
+ok "VMs that have a row of their own are not listed again" 'others ". == []"'
+ok "  and for them nothing is asked inside the VMs" '! grep -q "recursion=2" "$T/incus.log"'
+cat > "$T/mine.json" <<'J'
+[{"name":"base", "type":"virtual-machine", "status":"Stopped", "expanded_config":{"limits.cpu":"32", "limits.memory":"28GiB"}, "state":{"memory":{"usage":0, "total":0}, "disk":null}},
+ {"name":"box", "type":"container", "status":"Frozen", "expanded_config":{}, "state":{"memory":{"usage":5, "total":33}, "disk":{"root":{"usage":1, "total":0}}}},
+ {"name":"dev", "type":"virtual-machine", "status":"Running", "last_used_at":"2026-12-15T07:47:59.981692743Z", "config":{"volatile.eth0.hwaddr":"10:66:6a:00:00:02", "environment.KEY":"secret"},
+  "expanded_config":{"limits.cpu":"0-5,8,9", "limits.memory":"24GiB", "environment.KEY":"secret"}, "expanded_devices":{"data":{"path":"/data"}, "main":{"path":"/"}},
+  "state":{"memory":{"usage":6000, "total":25000}, "disk":{"data":{"usage":1, "total":4}, "main":{"usage":7, "total":60}}}},
+ {"name":"small", "type":"virtual-machine", "status":"Ready", "expanded_config":{}, "state":{"memory":{"usage":0, "total":0}, "disk":null}}]
+J
+ok "all others are, the running ones first" 'others "map([.name, .status]|join(\" \")) == [\"dev Running\",\"small Running\",\"base Stopped\",\"box Frozen\"]"'
+ok "  with their size and what they use" 'others ".[0]|[.cpu,.memory,.mem_used,.disk_used,.disk_total,.since] == [8,25769803776,6000,7,60,\"2026-12-15T07:47:59.981692743Z\"]"'
+ok "  a VM without limits has Incus's, a container what it sees" 'others "(.[1]|[.cpu,.memory]) == [1,1073741824] and (.[3]|[.type,.cpu,.memory]) == [\"container\",null,33]"'
+ok "  and nothing else of their settings" '! H status | grep -q secret'
+mkdir -p "$T/leases/mybr0"; echo "1797102373 10:66:6a:00:00:02 10.99.0.51 dev ff:49" > "$T/leases/mybr0/dnsmasq.leases"; H cap-apply
+ok "one on a network without a cap has no internet use, not that of another VM" 'H status | jq -e "[.net.vms[]|select(.name == \"dev\")] == []"'
+echo "1797102373 10:66:6a:00:00:02 10.77.0.51 dev ff:49" >> "$T/leases/incusbr0/dnsmasq.leases"
+ok "  and on the runners' network it has" 'H status | jq -e ".net.vms[]|select(.name == \"dev\").down == 777"'
+touch "$T/inside-slow"; jq -c 'map(if .name == "base" then .status = "Running" else . end)' "$T/mine.json" > "$T/x" && mv "$T/x" "$T/mine.json"; START=$SECONDS
+ok "a VM that does not answer holds up no state, only what they use" 'others "(.[0]|[.name,.status,.mem_used]) == [\"base\",\"Running\",0] and (.[1]|[.name,.mem_used]) == [\"dev\",6000]" && [ $((SECONDS - START)) -lt 8 ]'
+rm "$T/lib/sandbox-ready" "$T/inside-slow"; echo RUNNING > "$T/vms/job-gone"
+ok "one only named like the console's is listed too" 'others "map(.name)|index(\"sandbox\") and index(\"job-gone\")"'
 
 # --- What VMs may reach ---
 reset new a

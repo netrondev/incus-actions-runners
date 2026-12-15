@@ -16,7 +16,12 @@ export interface Place { to: string; port: string; proto: "" | "tcp" | "udp" }
 /** in_force is null when the machine could not say. */
 export interface Access { group: "jobs" | "gpu" | "sandbox"; mode: "internet" | "only"; allow: Place[]; in_force: boolean | null; refused: string[] }
 export interface Sandbox { state: "none" | "creating" | "running" | "stopped"; phase: string; phase_since: number; cpu: number | null; memory: number | null; room?: number }
-export interface Runner { access?: Access[] | null; sandbox?: Sandbox | null; net?: { cap: number; in_force: boolean; vms: VmNet[] } | null; installed: number; version: number; slots: Slot[]; gpu: Gpu | null; pool: { total: number; used: number } | null }
+/** An instance the console did not make. Sizes are in bytes; what it uses is missing or 0 when it can't tell. */
+export interface Other {
+  name: string; type: "virtual-machine" | "container"; status: string; since?: string; cpu?: number | null; memory?: number | null;
+  mem_used?: number | null; disk_used?: number | null; disk_total?: number | null;
+}
+export interface Runner { others?: Other[] | null; access?: Access[] | null; sandbox?: Sandbox | null; net?: { cap: number; in_force: boolean; vms: VmNet[] } | null; installed: number; version: number; slots: Slot[]; gpu: Gpu | null; pool: { total: number; used: number } | null }
 export interface Facts {
   hostname: string; uptime: number; cpus: number; cpu_model: string; load: number; mem_total_kb: number; mem_available_kb: number;
   mem_used_kb: number; mem_shared_kb: number; mem_cache_kb: number; mem?: number[][]; cpu?: number[][]; net_dev?: string; net_rx_rate?: number; net_tx_rate?: number;
@@ -74,5 +79,7 @@ export function span(seconds: number) {
 export const speed = (bytes: number) => `${(bytes / 1e6).toFixed(bytes < 99.95e6 ? 1 : 0)} MB/s`;
 /** "511 / 1888 GB", both in the unit that suits the total. */
 export const ofTotal = (used: number, total: number) => total >= 1e12 ? `${(used / 1e12).toFixed(2)} / ${(total / 1e12).toFixed(2)} TB` : `${Math.round(used / 1e9)} / ${Math.round(total / 1e9)} GB`;
+/** Memory, in the GB that 1024 MB make. */
+export const gib = (bytes: number) => Number((bytes / 2 ** 30).toFixed(1));
 export const percent = (used: number, total: number) => `${total > 0 ? Math.round((100 * used) / total) : 0}%`;
 export const gb = (bytes: number) => (bytes >= 1e12 ? `${(bytes / 1e12).toFixed(1)} TB` : `${Math.round(bytes / 1e9)} GB`);

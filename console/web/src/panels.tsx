@@ -1,10 +1,10 @@
 import {
-  ArrowDown, ArrowLeftRight, ArrowUp, Ban, Boxes, CalendarClock, Clock, Download, ExternalLink, Gauge as Gauge2, Globe, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestDraft, Gpu as GpuIcon, HardDrive, HardDriveDownload, HardDriveUpload, Layers, MemoryStick, Network,
+  ArrowDown, ArrowLeftRight, ArrowUp, Ban, Boxes, CalendarClock, Clock, Container, Download, ExternalLink, Gauge as Gauge2, Globe, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestDraft, Gpu as GpuIcon, HardDrive, HardDriveDownload, HardDriveUpload, Layers, MemoryStick, Monitor, Network,
   MousePointerClick, Pause, Play, ScrollText, Server, ShieldCheck, SkipForward, Sparkles, TriangleAlert, Undo2, Unplug, Workflow, type LucideIcon,
 } from "lucide-react";
 import { type ReactNode } from "react";
 import { EvaHexField } from "./evangelion/hex-field";
-import { epoch, span, ofTotal, percent, speed, type Access, type Gpu, type Host, type Repo, type Run, type Runner, type Slot, type State } from "./api";
+import { epoch, gib, span, ofTotal, percent, speed, type Access, type Gpu, type Host, type Other, type Repo, type Run, type Runner, type Slot, type State } from "./api";
 import { gpuName } from "./dialogs";
 import { AccessRow, SandboxRow, type BoxWindowKind, type Group } from "./network";
 import { CpuGraphs, MemoryGraph } from "./usage";
@@ -116,6 +116,32 @@ function GpuRow({ host, runner, act, name }: { host: Host; runner: Runner; act: 
   );
 }
 
+const OTHER: Record<string, Tone> = { Running: ["ok", "Running"], Frozen: ["paused", "Paused"], Error: ["alert", "Error"] };
+function OtherRow({ of: v, runner }: { of: Other; runner: Runner }) {
+  const [memory, inMemory, disk, onDisk] = [v.memory, v.mem_used, v.disk_total, v.disk_used].map((n) => n ?? 0);
+  const size = [v.cpu && `${v.cpu} ${v.cpu === 1 ? "CPU" : "CPUs"}`, memory && `${gib(memory)} GB`].filter(Boolean).join(", ");
+  const container = v.type === "container";
+  return (
+    <li>
+      <div className="what">
+        <div className="line"><b>{container ? <Container className="soft" /> : <Monitor className="soft" />}{v.name}</b>{container && <span className="tag">Container</span>}<span className="soft">{size}</span></div>
+        <div className="line"><Plate is={OTHER[v.status] ?? ["warn", v.status]} />{v.status === "Running" && v.since && <span className="soft"><Since t={v.since} /></span>}</div>
+        {(inMemory > 0 || onDisk > 0) && <div className="gauges">
+          {inMemory > 0 && memory > 0 && <Gauge icon={MemoryStick} label="Memory" used={inMemory} total={memory} amount={`${gib(inMemory).toFixed(1)} / ${gib(memory)} GB`} text={`${percent(inMemory, memory)}, its file cache included`} />}
+          {onDisk > 0 && disk > 0 && <Gauge icon={HardDrive} label="Disk" used={onDisk} total={disk} amount={ofTotal(onDisk, disk)} text={`${percent(onDisk, disk)} of its disk`} />}</div>}
+        {v.status === "Running" && <VmInternet runner={runner} vm={v.name} />}
+      </div>
+    </li>
+  );
+}
+/** VMs and containers the console did not make: only to look at. Stopped ones, such as templates, share a line. */
+function OtherRows({ runner }: { runner: Runner }) {
+  const all = runner.others ?? [];
+  const stopped = all.filter((v) => v.status === "Stopped");
+  return <>{all.filter((v) => !stopped.includes(v)).map((v) => <OtherRow key={v.name} of={v} runner={runner} />)}
+    {stopped.length > 0 && <li className="soft">Stopped: {stopped.map((v) => v.name + (v.type === "container" ? " (container)" : "")).join(", ")}</li>}</>;
+}
+
 export function hostPanel(host: Host, act: Actions): Body {
   const n = host.now;
   if (!n) return { sub: host.address, body: <p className="soft">Asking…</p> };
@@ -143,7 +169,8 @@ export function hostPanel(host: Host, act: Actions): Body {
       {r?.installed === 0 && <p className="notice">Watching only. To pause runners and switch the GPU from here, install the helper: <code>console/host/install.sh {host.user}@{host.address}</code></p>}
       {r && <ul className="rows">{r.slots.map((s) => <SlotRow key={s.name} host={host} slot={s} runner={r} act={act} />)}
         {r.gpu && <GpuRow name="GPU" host={host} runner={r} act={act} />}
-        {r.sandbox && r.installed > 0 && r.access && <SandboxRow host={host} runner={r} act={act} />}</ul>}
+        {r.sandbox && r.installed > 0 && r.access && <SandboxRow host={host} runner={r} act={act} />}
+        <OtherRows runner={r} /></ul>}
       {r?.access && <details open={r.access.some((a) => a.in_force === false) || undefined}><summary><ShieldCheck /> What its VMs can reach</summary>
         <ul className="rows">{r.access.filter((a) => a.group !== "sandbox" || ["running", "stopped"].includes(r.sandbox?.state ?? "")).map((a) => <AccessRow key={a.group} host={host} of={a} act={act} />)}</ul></details>}
       {f.containers.length > 0 && <details><summary><Boxes /> {f.containers.length} containers, {up === f.containers.length ? "all up" : `${f.containers.length - up} with problems`}</summary>
