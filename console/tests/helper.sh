@@ -44,6 +44,14 @@ case "$*" in
   *"-X GET"*runners*) echo '{"runners":[{"id":1,"name":"a"},{"id":2,"name":"b"}]}' ;;
   *"/v2/u/M-GGUF/manifests/M-4bit.gguf"*) [ -e "$T/model" ] && echo "{\"layers\":[{\"digest\":\"sha256:$(sha256sum < "$T/model" | cut -d" " -f1)\",\"size\":$(stat -c %s "$T/model")},{\"digest\":\"sha256:../../x\",\"size\":99999999999}]}" ;;
   *"-X DELETE"*) [ ! -e "$T/github-busy" ] && echo "${@: -1}" >> "$T/deleted" ;;
+  *"-sI "*"https://registry-1.docker.io/v2/"*) [ -e "$T/registry" ] && printf 'HTTP/2 401\r\nwww-authenticate: Bearer realm="https://auth.docker.io/token",service="registry.docker.io"\r\n\r\n' ;;
+  *"https://auth.docker.io/token"*"scope=repository:ollama/ollama:pull"*) echo '{"token":"tk"}' ;;
+  *"Bearer tk"*"https://registry-1.docker.io/v2/ollama/ollama/manifests/"*)
+    [ -e "$T/registry" ] || exit 22
+    o=; for ((i = 1; i < $#; i++)); do [ "${!i}" = -o ] && { j=$((i + 1)); o=${!j}; }; done
+    case "${@: -1}" in */sha256:*) [ -e "$T/other-manifest" ] && { echo '{"config":{"digest":"sha256:'"$(printf 'f%.0s' {1..64})"'"}}' > "$o"; exit 0; } ;; esac
+    case "${@: -1}" in */latest) cp "$T/index.json" "$o" ;; */sha256:$(sha256sum < "$T/manifest.json" | cut -d" " -f1)) cp "$T/manifest.json" "$o" ;; *) exit 22 ;; esac ;;
+  *"/v2/"*"/manifests/"*) exit 22 ;;
 esac
 S
 # Deleting a slot's VM makes its supervisor go round, where it sees the drain file.
@@ -78,7 +86,14 @@ case "$1 $2" in
   "snapshot create") touch "$T/clean" ;;
   "snapshot restore") [ "$(cat "$T/vms/$3")" = STOPPED ] && [ -e "$T/clean" ] ;;
   "exec sandbox") shift 3; [ "$*" = "bash -s" ] && { cat > /dev/null; jq -r '.config["security.acls"]' "$T/nets/sandbr0.json" > "$T/setup-acl"; }; exit 0 ;;
-  "exec gpu-vm") shift 3; case "$*" in "test -e /opt/gpu-vm.ready") [ -e "$T/ready" ] ;; "bash -s") cat > /dev/null; touch "$T/ready" ;; "test -s"*) [ -s "$T/vmfs$3" ] ;; "cat "*) cat "$T/vmfs$2" ;; "sh -c"*) mkdir -p "$(dirname "$T/vmfs$5")"; cat > "$T/vmfs$5" ;; "find "*) cat "$T/find" 2>/dev/null ;; esac ;;
+  "exec gpu-vm") shift 3; case "$*" in "test -e /opt/gpu-vm.ready") [ -e "$T/ready" ] ;; "bash -s") cat > /dev/null; touch "$T/ready" ;; "test -s"*) [ -s "$T/vmfs$3" ] ;; "cat "*) cat "$T/vmfs$2" ;; "sh -c"*) mkdir -p "$(dirname "$T/vmfs$5")"; cat > "$T/vmfs$5" ;; "find "*) cat "$T/find" 2>/dev/null ;;
+      "docker image inspect -f {{.Id}} "*) [ -s "$T/dimg" ] && echo "sha256:$(cat "$T/dimg")" ;;
+      "docker image inspect -f {{.Size}} "*) [ -s "$T/dimg" ] && echo 1000 ;;
+      "docker pull "*) echo "pulled" >> "$T/docker.log"; echo "$CFG" > "$T/dimg" ;;
+      "docker info "*) [ -e "$T/containerd" ] && echo '[["driver-type","io.containerd.snapshotter.v1"]]' || echo '[["Backing Filesystem","extfs"]]' ;;
+      "docker save "*) echo "save $*" >> "$T/docker.log"; [ -s "$T/dimg" ] && echo "IMAGE:$(cat "$T/dimg")" ;;
+      "docker load "*) echo "loaded" >> "$T/docker.log"; sed -n 's/^IMAGE://p' > "$T/dimg"; [ -s "$T/dimg" ] ;;
+      "docker rmi "*) rm -f "$T/dimg" ;; esac ;;
 esac
 S
 # The kernel's side of the cap is tested with real traffic, not here: this only answers with the rate in $T/tc.
@@ -113,7 +128,7 @@ chmod +x "$T"/bin/*
 reset() {
   local kind=$1 s; shift
   kill $(cat "$T"/pid-* 2>/dev/null) 2>/dev/null
-  rm -rf "$T"/{mine.json,inside-slow,restarted,etc,vms,journal,lib,run,nets,acls,wrong,cut,clean,setup-acl,proxy,proxy-on,proxy-broken,proxy.log,ready,deleted,switches,incus.log,incus-fail,github-busy} "$T"/pid-*
+  rm -rf "$T"/{mine.json,inside-slow,restarted,etc,vms,journal,lib,run,nets,acls,wrong,cut,clean,setup-acl,proxy,proxy-on,proxy-broken,proxy.log,ready,deleted,switches,incus.log,incus-fail,github-busy,dimg,docker.log,registry,containerd} "$T"/pid-*
   mkdir -p "$T"/{etc,vms,journal,nets,acls}
   echo '{"config":{"ipv4.address":"10.77.0.1/24","security.acls":"runner-egress","security.acls.default.egress.action":"allow"}}' > "$T/nets/incusbr0.json"
   printf 'GH_SCOPE=orgs/x\nGOLDEN=base/golden\nLABELS=self-hosted,linux\nVM_CPU=8\nVM_MEMORY=24GiB\n' > "$T/etc/config.env"
@@ -225,6 +240,43 @@ ok "a damaged copy is not used" 'H gpu-apply > "$T/out.txt"; grep -q "downloadin
 touch "$T/nas-down"
 ok "a NAS that is off does not stop the switch" 'H gpu-apply >/dev/null; [ "$(cat "$T/run/gpu.phase")" = ready ]'
 rm "$T/nas-down"
+# The workload's image on the NAS.
+eval "$(sed -n '/^image_parts()/,/^}/p' host/console-helper.sh)"
+ok "image names are read as Docker reads them" '[ "$(image_parts ollama/ollama)" = "docker.io ollama/ollama latest" ] && [ "$(image_parts ubuntu:26.04)" = "docker.io library/ubuntu 26.04" ] \
+  && [ "$(image_parts ghcr.io/docling-project/docling-serve-cu13:v1.9.0)" = "ghcr.io docling-project/docling-serve-cu13 v1.9.0" ] \
+  && [ "$(image_parts "localhost:5000/a/b:t@sha256:$(printf %064d 0)")" = "localhost:5000 a/b sha256:$(printf %064d 0)" ]'
+ok "  and odd ones refused" '! image_parts "a/../../x:t" && ! image_parts "ghcr.io/a/b:-x"'
+reset new a; rm -rf "$T/vmfs" "$T/nas" "$T/model"; mkdir -p "$T/nas"
+printf 'CACHE_SHARE_READ=rsync://r@nas/ci/caches\nCACHE_SHARE_WRITE=rsync://p@nas/ci-publish/caches\n' > "$T/etc/cache.env"
+export CFG=$(printf 'c%.0s' {1..64})
+echo "{\"config\":{\"digest\":\"sha256:$CFG\"},\"layers\":[]}" > "$T/manifest.json"; P=$(sha256sum < "$T/manifest.json" | cut -d' ' -f1)
+echo "{\"manifests\":[{\"digest\":\"sha256:$(printf 'a%.0s' {1..64})\",\"platform\":{\"os\":\"linux\",\"architecture\":\"arm64\"}},{\"digest\":\"sha256:$P\",\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}}]}" > "$T/index.json"
+D=$(sha256sum < "$T/index.json" | cut -d' ' -f1); IMG="$T/nas/images/docker.io/ollama/ollama/sha256-$D.tar.zst"
+H gpu-run <<<"$SPEC"; H gpu-apply >/dev/null
+ok "without an answer from the registry the image is pulled, as before" 'grep -q pulled "$T/docker.log" && [ "$(cat "$T/run/gpu.phase")" = ready ]'
+ok "  and not saved" 'H store-apply >/dev/null; [ ! -e "$T/nas/images" ]'
+touch "$T/registry"; rm "$T/dimg" "$T/docker.log"
+ok "a new image is pulled" 'H gpu-apply >/dev/null; grep -q pulled "$T/docker.log" && [ "$(cat "$T/run/gpu.phase")" = ready ]'
+ok "  and saved on the NAS under its publisher's digest" 'H store-apply >/dev/null; [ "$(zstd -dcq < "$IMG")" = "IMAGE:$CFG" ] && H status | jq -e ".gpu.store.state == \"saved\""'
+ok "  leaving nothing behind" '[ -z "$(find "$T/stage" -type f)" ]'
+ok "  with all its platforms on the classic image store" 'grep -q "^save docker save ollama/ollama:latest$" "$T/docker.log"'
+touch "$T/containerd"; rm "$IMG"; H store-apply >/dev/null
+ok "  and only its own with containerd's" 'grep -q "^save docker save --platform linux/amd64 ollama/ollama:latest$" "$T/docker.log"'
+rm "$T/containerd"; : > "$T/docker.log"
+ok "the image the VM has is kept" 'H gpu-apply >/dev/null; [ ! -s "$T/docker.log" ] && [ "$(cat "$T/run/gpu.phase")" = ready ]'
+ok "  and saved only once" 'H store-apply >/dev/null; [ ! -s "$T/docker.log" ]'
+rm "$T/dimg"
+ok "another machine gets it from the NAS" 'H gpu-apply > "$T/out.txt"; grep -q "ollama/ollama:latest from the NAS" "$T/out.txt" && grep -q loaded "$T/docker.log" && ! grep -q pulled "$T/docker.log" && [ "$(cat "$T/dimg")" = "$CFG" ]'
+ok "  leaving nothing behind" '[ ! -e "$T/run/restore" ] && [ -z "$(find "$T/stage" -type f)" ]'
+echo "$P" > "$T/dimg"
+ok "an image whose ID is the publisher's amd64 manifest counts as its own" ': > "$T/docker.log"; H gpu-apply >/dev/null; [ ! -s "$T/docker.log" ]'
+echo IMAGE:$(printf 'e%.0s' {1..64}) | zstd -q > "$IMG"; rm "$T/dimg"
+ok "an image that is not the publisher's is thrown away, and the real one pulled" 'H gpu-apply > "$T/out.txt"; grep -q "downloading instead" "$T/out.txt" && grep -q pulled "$T/docker.log" && [ "$(cat "$T/dimg")" = "$CFG" ] && [ "$(cat "$T/run/gpu.phase")" = ready ]'
+zstd -dcq < "$IMG" >/dev/null && echo "IMAGE:$CFG" | zstd -qf -o "$IMG"; rm "$T/dimg"; : > "$T/docker.log"; touch "$T/other-manifest"
+ok "a manifest that is not the one the index names is not trusted" 'H gpu-apply > "$T/out.txt"; ! grep -q "from the NAS" "$T/out.txt" && grep -q pulled "$T/docker.log"'
+rm "$T/other-manifest"
+echo "{\"manifests\":[]}" > "$T/index.json"; rm "$T/dimg"; : > "$T/docker.log"
+ok "an image without a linux/amd64 manifest is pulled" 'H gpu-apply >/dev/null; grep -q pulled "$T/docker.log"'
 reset new a; H status >/dev/null; touch "$T/incus-slow"; START=$SECONDS
 ok "status does not wait for a VM that is starting" 'H status | jq -e ".slots[0].vm == \"RUNNING\" and .net.vms[0].name == \"job-a\"" && [ $((SECONDS - START)) -lt 12 ]'
 rm "$T/incus-slow"

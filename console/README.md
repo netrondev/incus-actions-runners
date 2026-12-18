@@ -49,6 +49,13 @@ there too, once the workload is up, and the next machine that wants one copies i
 host does the copying, so the VM still can't reach the NAS, and checks every file against its
 publisher's checksum both ways. This covers Ollama models and files from Hugging Face.
 
+The workload's Docker image goes there too, as `images/<registry>/<repository>/sha256-<digest>.tar.zst`,
+under the digest the registry gives for its tag at the time. A machine that wants the image takes it from
+the NAS before it would download it, and keeps it only if `docker load` makes the publisher's image: its ID
+must be that digest, the linux/amd64 manifest's digest in it, or that manifest's config. A VM that already
+has the publisher's image downloads nothing. When the registry doesn't answer, `docker pull` decides, as
+before. A tag such as `latest` that moves leaves its older images on the NAS; delete them there by hand.
+
 Each VM may use 5 MB/s of the internet line each way. **Change**, on a machine's panel, sets another
 cap or none. It is set on the host's side of the VMs' bridges and again after a reboot; traffic with
 private addresses and the build caches' way to the NAS are not slowed.
@@ -99,7 +106,7 @@ The page's buttons make the rest, when you first use them:
 | Use for AI | Bridge `gpubr0` (10.78.0.0/24), VM `gpu-vm` copied from the slot's base image, with Docker and NVIDIA's container toolkit installed in it, and volume `gpu-data` (300 GiB, thin) |
 | Make one (sandbox) | Bridge `sandbr0` (10.79.0.0/24), VM `sandbox` (60 GiB, thin) from `images:ubuntu/resolute/cloud`, its snapshot `clean` |
 | Change (network access) | Incus ACLs `console-<group>-a` and `-b`, `/etc/gh-console/proxy.cfg`, addresses 198.18.0.1 to .3 on `lo`. `runner-egress` is never edited |
-| Saving a model | `models/` on the NAS share, through the rsync daemon that is already there |
+| Saving a model or image | `models/` and `images/` on the NAS share, through the rsync daemon that is already there |
 
 What you chose is kept in `/var/lib/gh-console`. Long work runs as the units `gh-console-gpu`,
 `gh-console-store` and `gh-console-box`; `journalctl -u` shows how it went.

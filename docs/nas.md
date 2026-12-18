@@ -71,4 +71,5 @@ caches/<key>/head                 which archive is current, from which run and m
 caches/<key>/<run time>-<sha>.tar.zst
 golden/                           base images, when you copy one between machines by hand
 models/                           AI models the runner console saved (console/README.md)
+images/<registry>/<repository>/  the GPU workloads' Docker images, sha256-<digest>.tar.zst (console/README.md)
 ```

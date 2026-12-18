@@ -82,7 +82,7 @@ function CopyBar({ of: d, label, icon }: { of: NonNullable<Gpu["download"]>; lab
 /** Whether other machines can get the model over the LAN. */
 function Stored({ of: s }: { of: NonNullable<Gpu["store"]> }) {
   if (s.state === "saving") return <CopyBar of={s} label="Saving to the NAS" icon={HardDriveUpload} />;
-  if (s.state === "saved") return <div className="soft"><Mark is={["ok", "Done"]} /> Model saved on the NAS</div>;
+  if (s.state === "saved") return <div className="soft"><Mark is={["ok", "Done"]} /> Saved on the NAS</div>;
   return <div className={s.state.startsWith("failed") ? "problem" : "soft"}>Saving to the NAS {s.state.startsWith("failed") ? s.state : `(${s.state})`}</div>;
 }
 function GpuRow({ host, runner, act, name }: { host: Host; runner: Runner; act: Actions; name: string }) {

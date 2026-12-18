@@ -64,6 +64,17 @@ ollama_models = ["qwen3.5:9b"]
 min_vram_gb = 8
 
 [[workload]]
+name = "Docling"
+description = "PDF, Office and scans to Markdown or JSON: layout, tables and OCR on the GPU. Web page at /ui, API at /docs. 4.8 GB image, models inside."
+# The CUDA images have no "latest"; pin a release. The image is saved on the NAS like the models.
+image = "ghcr.io/docling-project/docling-serve-cu13:v1.43.0"
+port = 5001
+container_port = 5001
+# Long books: use /v1/convert/source/async (or file/async) and poll; the plain endpoints give up after MAX_SYNC_WAIT seconds.
+env = { DOCLING_SERVE_ENABLE_UI = "true", DOCLING_DEVICE = "cuda", DOCLING_SERVE_MAX_SYNC_WAIT = "600" }
+min_vram_gb = 6
+
+[[workload]]
 name = "ComfyUI: Z-Image Turbo"
 description = "Image generation in a few steps. Downloads 21 GB the first time."
 image = "yanwk/comfyui-boot:cu130-slim-v2"

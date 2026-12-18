@@ -393,7 +393,8 @@ nas_setting() { ( set +u; . "$ETC/cache.env"; printf %s "${!1:-}" ) 2>/dev/null;
 nas_can() { [ -n "$(nas_setting "CACHE_SHARE_$1")" ]; }
 nas_root() { local u; u=$(nas_setting "CACHE_SHARE_$1"); printf %s "${u%/caches}"; }
 nas_rsync() { local mode=$1; shift; rsync --contimeout=10 --timeout=120 --password-file="$(nas_setting "CACHE_SHARE_${mode}_SECRET")" "$@"; }
-nas_size() { nas_rsync READ --no-h "$(nas_root READ)/models/blobs/sha256-$1" 2>/dev/null | awk 'NR == 1 { gsub("[,B]", "", $2); print $2 }'; }
+nas_bytes() { nas_rsync READ --no-h "$(nas_root READ)/$1" 2>/dev/null | awk 'NR == 1 { gsub("[,B]", "", $2); print $2 }'; }
+nas_size() { nas_bytes "models/blobs/sha256-$1"; }
 room_for() { mkdir -p "$STAGE"; chmod 700 "$STAGE"; [ "$(df -B1 --output=avail "$STAGE" | tail -1)" -gt $(($1 + ${CONSOLE_SPARE:-20000000000})) ]; }
 
 # "<sum> <size>" of a model's files, from its registry.
@@ -425,6 +426,75 @@ nas_restore() {  # SUM SIZE PATH-IN-VM: 0 if the VM has the file afterwards
   return $ok
 }
 
+# --- Container images on the NAS -----------------------------------------------------------------
+# The workload's Docker image is kept there too, as images/<registry>/<repository>/sha256-<digest>.tar.zst,
+# under the digest its registry gives for the tag now. `docker load` checks every layer against the
+# image's config, and the image it makes is kept only if its ID is the publisher's: that digest, the
+# linux/amd64 manifest's in it, or that manifest's config (which one depends on Docker's image store).
+
+# "<registry> <repository> <tag or digest>" of an image name, read as Docker reads it.
+image_parts() {
+  local ref=$1 reg=docker.io tag=latest
+  [[ "$ref" = */* && "${ref%%/*}" =~ [.:]|^localhost$ ]] && { reg=${ref%%/*}; ref=${ref#*/}; }
+  if [[ "$ref" = *@* ]]; then tag=${ref#*@}; ref=${ref%%@*}; fi
+  if [[ "${ref##*/}" = *:* ]]; then [[ "$tag" = sha256:* ]] || tag=${ref##*:}; ref=${ref%:*}; fi
+  [ "$reg" = docker.io ] && [[ "$ref" != */* ]] && ref="library/$ref"
+  [[ "$reg" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ && "$ref" =~ ^[a-z0-9][a-z0-9._/-]*$ && "$ref" != *..* && "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9._:-]*$ ]] || return 1
+  echo "$reg $ref $tag"
+}
+# A manifest, into FILE, as anyone may read it (Docker Hub and ghcr.io want a token even for that).
+reg_get() {  # REGISTRY REPOSITORY TAG-OR-DIGEST FILE
+  local host=$1 url www realm service tok auth=()
+  local accept='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+  [ "$host" = docker.io ] && host=registry-1.docker.io
+  url="https://$host/v2/$2/manifests/$3"
+  www=$(curl -sI --max-time 30 -H "Accept: $accept" "$url" 2>/dev/null | tr -d '\r' | sed -nE 's/^www-authenticate: *Bearer +//Ip' | head -1)
+  if [ -n "$www" ]; then
+    realm=$(sed -nE 's/.*realm="([^"]+)".*/\1/p' <<<"$www"); service=$(sed -nE 's/.*service="([^"]+)".*/\1/p' <<<"$www")
+    [[ "$realm" =~ ^https:// ]] || return 1
+    tok=$(curl -fsS --max-time 30 -G "$realm" --data-urlencode "service=$service" --data-urlencode "scope=repository:$2:pull" 2>/dev/null \
+      | jq -r '.token // .access_token // empty' 2>/dev/null)
+    [ -n "$tok" ] && auth=(-H "Authorization: Bearer $tok")
+  fi
+  curl -fsS --max-time 30 -H "Accept: $accept" "${auth[@]}" -o "$4" "$url" 2>/dev/null
+}
+# "<digest> <amd64 manifest digest> <config digest>" of an image as its publisher has it now.
+image_ids() {  # IMAGE
+  local reg repo ref f d p cfg ok=1
+  read -r reg repo ref < <(image_parts "$1") && [ -n "$ref" ] || return 1
+  mkdir -p "$RUN"; f=$(mktemp "$RUN/manifest.XXXXXX") || return 1
+  if reg_get "$reg" "$repo" "$ref" "$f"; then
+    d=$(sha256sum < "$f" | cut -d' ' -f1); p=$d
+    if [[ "$ref" = sha256:* && "$ref" != "sha256:$d" ]]; then :
+    elif jq -e '.manifests' "$f" >/dev/null 2>&1; then
+      p=$(jq -r 'first(.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest) // empty' "$f" 2>/dev/null)
+      [[ "$p" =~ ^sha256:[0-9a-f]{64}$ ]] && reg_get "$reg" "$repo" "$p" "$f" && [ "$(sha256sum < "$f" | cut -d' ' -f1)" = "${p#sha256:}" ] && p=${p#sha256:} && ok=0
+    else ok=0; fi
+    [ $ok = 0 ] && cfg=$(jq -r '.config.digest // empty' "$f" 2>/dev/null) && [[ "$cfg" =~ ^sha256:[0-9a-f]{64}$ ]] || ok=1
+  fi
+  rm -f "$f"
+  [ $ok = 0 ] && echo "$d $p ${cfg#sha256:}"
+}
+image_path() { local reg repo ref; read -r reg repo ref < <(image_parts "$1") && echo "images/$reg/$repo/sha256-$2.tar.zst"; }
+# 0 if the VM has the image, and it is the publisher's.
+image_is() {  # IMAGE DIGEST MANIFEST CONFIG
+  local id; id=$(in_vm docker image inspect -f '{{.Id}}' "$1" 2>/dev/null) || return 1
+  [[ "$id" = "sha256:$2" || "$id" = "sha256:$3" || "$id" = "sha256:$4" ]]
+}
+image_restore() {  # IMAGE DIGEST MANIFEST CONFIG: 0 if the VM has the publisher's image afterwards
+  local image=$1 path size f ok=1
+  path=$(image_path "$image" "$2") || return 1
+  nas_can READ && size=$(nas_bytes "$path") && [[ "$size" =~ ^[0-9]+$ ]] && room_for "$size" || return 1
+  phase "copying $image from the NAS"
+  f="$STAGE/in/${path##*/}"; mkdir -p "$STAGE/in"; echo "$size ${path##*/}" > "$RUN/restore"
+  if nas_rsync READ --inplace "$(nas_root READ)/$path" "$f"; then
+    zstd -dcq < "$f" | incus exec "$GPU_VM" -- docker load -q >/dev/null 2>&1 && image_is "$@" && ok=0
+  fi
+  rm -f "$RUN/restore" "$f"
+  [ $ok = 0 ] || { in_vm docker rmi -f "$image" >/dev/null 2>&1; echo "the copy on the NAS could not be used; downloading instead"; }
+  return $ok
+}
+
 store_state() { mkdir -p "$RUN"; printf '%s' "$*" > "$RUN/store.state"; echo "$*"; }
 start_store() {
   nas_can WRITE || return 0
@@ -435,9 +505,29 @@ stop_store() { systemctl stop "$STORE_UNIT" 2>/dev/null; rm -rf "$RUN/store.stat
 
 # Run by its own transient unit once the workload is up: what the NAS lacks goes there.
 store_apply() {
-  local w="$LIB/workload.json" m url path sum size blobs out="$STAGE/out" n=0
+  local w="$LIB/workload.json" m url path sum size blobs out="$STAGE/out" n=0 image ids plat
   blobs=$(ollama_blobs "$w")
   store_state "checking"
+  # The image first: another machine would wait longest for it. Only the publisher's is saved.
+  image=$(jq -r .image "$w")
+  if ids=$(image_ids "$image") && image_is "$image" $ids && path=$(image_path "$image" "${ids%% *}"); then
+    if [[ "$(nas_bytes "$path")" =~ ^[0-9]+$ ]]; then n=$((n + 1))
+    else
+      size=$(in_vm docker image inspect -f '{{.Size}}' "$image" 2>/dev/null)
+      room_for "${size:-0}" || { store_state "failed: not enough room on this machine to copy $image"; return 1; }
+      rm -rf "$out"; mkdir -p "$out/${path%/*}"
+      store_state "preparing"
+      # With containerd's image store, `docker save` wants every platform of the image unless told one.
+      plat=(); in_vm docker info -f '{{json .DriverStatus}}' 2>/dev/null | grep -q io.containerd.snapshotter && plat=(--platform linux/amd64)
+      in_vm docker save "${plat[@]}" "$image" | zstd -q -T0 -3 > "$out/$path" \
+        && zstd -tq "$out/$path" || { rm -rf "$out"; store_state "failed: could not export $image from the GPU VM"; return 1; }
+      stat -c %s "$out/$path" > "$RUN/store.total"; : > "$RUN/store.out"
+      store_state "saving"
+      nas_rsync WRITE -rt --omit-dir-times --no-h --outbuf=N --info=progress2 "$out/" "$(nas_root WRITE)/" > "$RUN/store.out" 2> "$RUN/store.err" \
+        || { rm -rf "$out"; store_state "failed: $(tail -n 1 "$RUN/store.err" | tr -d '\000-\037' | tail -c 200)"; return 1; }
+      rm -rf "$out"; n=$((n + 1))
+    fi
+  fi
   while read -r sum size path; do
     [ "$(nas_size "$sum")" = "$size" ] && { n=$((n + 1)); continue; }
     in_vm test -s "$path" || continue
@@ -628,7 +718,7 @@ in_vm() { incus exec "$GPU_VM" -- "$@" </dev/null; }
 
 # Run by the transient unit. Every step checks before it acts, so it can be run again at any time.
 gpu_apply() {
-  local w="$LIB/workload.json" slot pci golden lan name image port cport i url path args=() m out sum size
+  local w="$LIB/workload.json" slot pci golden lan name image port cport i url path args=() m out sum size ids
   rm -f "$RUN/restore"
   [ -s "$w" ] || die "no workload"
   slot=$(gpu_slot) || fail "no slot with a GPU"
@@ -705,8 +795,12 @@ VM
     || fail "could not configure Docker in the GPU VM"
   for i in $(seq 30); do in_vm docker info >/dev/null 2>&1 && break; sleep 2; done
 
-  phase "downloading $image"
-  in_vm docker pull -q "$image" || fail "could not pull $image"
+  # The publisher's image as it is now: kept if the VM has it, else from the NAS, else downloaded.
+  # Without an answer from the registry, `docker pull` decides, as before.
+  if ! { ids=$(image_ids "$image") && { image_is "$image" $ids || image_restore "$image" $ids; }; }; then
+    phase "downloading $image"
+    in_vm docker pull -q "$image" || fail "could not pull $image"
+  fi
   in_vm docker rm -f workload >/dev/null 2>&1
   while IFS=$'\t' read -r url path; do
     [ -n "$url" ] || continue
