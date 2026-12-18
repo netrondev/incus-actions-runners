@@ -61,14 +61,29 @@ off every running job, and can take five minutes. Hold it back:
 NEEDRESTART_SUSPEND=1 apt-get install -y <package>
 ```
 
-Automatic updates (`unattended-upgrades`) can do the same at any time. To keep `needrestart` away from
-Incus (not in use on our machines yet, so not tried):
+Automatic updates (`unattended-upgrades`) do the same, at a time of their own: they install in batches,
+and `needrestart` restarts Incus after each one. One morning that was four restarts in seven minutes, two
+jobs lost, and a GPU switch that failed halfway. Our hosts have automatic installs turned off (the package
+lists are still refreshed, which installs nothing):
+
+```bash
+sed -i 's/^APT::Periodic::Unattended-Upgrade "1";/APT::Periodic::Unattended-Upgrade "0";/' /etc/apt/apt.conf.d/20auto-upgrades
+apt-config dump APT::Periodic::Unattended-Upgrade    # should say "0"
+```
+
+Then update a host yourself now and then, with its slots paused and their jobs finished:
+
+```bash
+apt-get update && apt-get upgrade -y    # needrestart may restart Incus here, which is fine now
+```
+
+To keep automatic updates instead, keep `needrestart` away from Incus (not tried on our machines):
 
 ```bash
 echo '$nrconf{override_rc}{qr(^incus)} = 0;' > /etc/needrestart/conf.d/incus.conf
 ```
 
-Then restart Incus yourself after its updates, with the slots paused.
+and restart Incus yourself after its updates, with the slots paused.
 
 ## What we ran into
 
