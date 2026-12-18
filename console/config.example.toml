@@ -1,0 +1,114 @@
+# Copy to ~/.config/runner-console/config.toml and fill in your own machines.
+
+listen = "127.0.0.1:7070"
+repos = ["your-org/your-repo"]
+# Networks "Find machines" looks through for SSH, as the first three numbers of a /24.
+discover = ["192.168.1"]
+
+[[host]]
+name = "alpha"
+address = "alpha.local"
+user = "you"
+kind = "runner"      # has gh-runner@ slots
+vram_gb = 24         # of its passed-through GPU
+
+[[host]]
+name = "nas"
+address = "nas.local"
+user = "you"
+kind = "server"      # shown, not controlled
+
+# --- What a GPU can run instead of CI jobs ---------------------------------------------------
+# Any Docker image that serves HTTP. `volumes` maps folders on the GPU VM's models volume into the
+# container, so models are downloaded once however often you switch.
+
+[[workload]]
+name = "Ollama: Qwen 3.6 27B"
+description = "Chat and code, OpenAI-compatible API. 18 GB model."
+image = "ollama/ollama:latest"
+port = 11434
+container_port = 11434
+volumes = { ollama = "/root/.ollama" }
+env = { OLLAMA_KEEP_ALIVE = "30m" }
+ollama_models = ["qwen3.6:27b"]
+min_vram_gb = 24
+
+[[workload]]
+name = "Ollama: Qwen4 35B Cloudroom 4-bit"
+description = "Uncensored Qwen4 35B for chat and code. 32 GB download; 19 GB on the card, the rest in memory."
+image = "ollama/ollama:latest"
+port = 11434
+container_port = 11434
+volumes = { ollama = "/root/.ollama" }
+env = { OLLAMA_KEEP_ALIVE = "30m", OLLAMA_FLASH_ATTENTION = "1", OLLAMA_KV_CACHE_TYPE = "q8_0" }
+# Hugging Face takes the file's whole name as the tag; ":4bit" is refused and ":latest" is the 2-bit file.
+ollama_models = ["hf.co/davidondrej/Qwen4-35B-A3B-Cloudroom-GGUF:Qwen4-35B-A3B-Cloudroom-4bit.gguf"]
+min_vram_gb = 24
+# The template Hugging Face adds has no tools or thinking, so use the one Ollama has for Qwen4.
+[[workload.ollama_create]]
+model = "qwen4-cloudroom"
+from = "hf.co/davidondrej/Qwen4-35B-A3B-Cloudroom-GGUF:Qwen4-35B-A3B-Cloudroom-4bit.gguf"
+renderer = "qwen4"
+parser = "qwen4"
+parameters = { temperature = 0.6, top_p = 0.95, top_k = 20, stop = ["<|im_start|>", "<|im_end|>"] }
+
+[[workload]]
+name = "Ollama: Qwen 3.5 9B"
+description = "The same API with a 6.6 GB model, for a 12 GB card."
+image = "ollama/ollama:latest"
+port = 11434
+container_port = 11434
+volumes = { ollama = "/root/.ollama" }
+env = { OLLAMA_KEEP_ALIVE = "30m" }
+ollama_models = ["qwen3.5:9b"]
+min_vram_gb = 8
+
+[[workload]]
+name = "Docling"
+description = "PDF, Office and scans to Markdown or JSON: layout, tables and OCR on the GPU. Web page at /ui, API at /docs. 4.8 GB image, models inside."
+# The CUDA images have no "latest"; pin a release. The image is saved on the NAS like the models.
+image = "ghcr.io/docling-project/docling-serve-cu13:v1.43.0"
+port = 5001
+container_port = 5001
+# Long books: use /v1/convert/source/async (or file/async) and poll; the plain endpoints give up after MAX_SYNC_WAIT seconds.
+env = { DOCLING_SERVE_ENABLE_UI = "true", DOCLING_DEVICE = "cuda", DOCLING_SERVE_MAX_SYNC_WAIT = "600" }
+min_vram_gb = 6
+
+[[workload]]
+name = "ComfyUI: Z-Image Turbo"
+description = "Image generation in a few steps. Downloads 21 GB the first time."
+image = "yanwk/comfyui-boot:cu130-slim-v2"
+port = 8188
+container_port = 8188
+min_vram_gb = 12
+files = [
+  { url = "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_bf16.safetensors", path = "comfy/models/diffusion_models/z_image_turbo_bf16.safetensors" },
+  { url = "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors", path = "comfy/models/text_encoders/qwen_3_4b.safetensors" },
+  { url = "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors", path = "comfy/models/vae/ae.safetensors" },
+]
+[workload.volumes]
+"comfy/models" = "/root/ComfyUI/models"
+"comfy/custom_nodes" = "/root/ComfyUI/custom_nodes"
+"comfy/local" = "/root/.local"
+"comfy/input" = "/root/ComfyUI/input"
+"comfy/output" = "/root/ComfyUI/output"
+"comfy/user" = "/root/ComfyUI/user"
+
+[[workload]]
+name = "ComfyUI: FLUX.1 schnell + SDXL"
+description = "Two all-in-one checkpoints. Downloads 24 GB the first time."
+image = "yanwk/comfyui-boot:cu130-slim-v2"
+port = 8188
+container_port = 8188
+min_vram_gb = 16
+files = [
+  { url = "https://huggingface.co/Comfy-Org/flux1-schnell/resolve/main/flux1-schnell-fp8.safetensors", path = "comfy/models/checkpoints/flux1-schnell-fp8.safetensors" },
+  { url = "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors", path = "comfy/models/checkpoints/sd_xl_base_1.0.safetensors" },
+]
+[workload.volumes]
+"comfy/models" = "/root/ComfyUI/models"
+"comfy/custom_nodes" = "/root/ComfyUI/custom_nodes"
+"comfy/local" = "/root/.local"
+"comfy/input" = "/root/ComfyUI/input"
+"comfy/output" = "/root/ComfyUI/output"
+"comfy/user" = "/root/ComfyUI/user"

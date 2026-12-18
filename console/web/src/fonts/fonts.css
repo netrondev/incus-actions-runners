@@ -1,0 +1,18 @@
+/* Written by fetch-fonts.mjs. */
+@font-face { font-family: "Barlow Condensed"; font-weight: 500; font-display: swap; src: url("./telop-500.woff2") format("woff2"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap; src: url("./telop-700.woff2") format("woff2"); }
+@font-face { font-family: "League Gothic"; font-weight: 400; font-display: swap; src: url("./display-400.woff2") format("woff2"); }
+@font-face { font-family: "Share Tech Mono"; font-weight: 400; font-display: swap; src: url("./mono-400.woff2") format("woff2"); }
+@font-face { font-family: "Geist"; font-weight: 400 700; font-display: swap; src: url("./geist-400-700.woff2") format("woff2"); }
+@font-face { font-family: "Geist Mono"; font-weight: 400 700; font-display: swap; src: url("./geist-mono-400-700.woff2") format("woff2"); }
+:root {
+  --eva-telop: "Barlow Condensed";
+  --eva-display: "League Gothic";
+  --eva-mono: "Share Tech Mono";
+  --eva-geist: "Geist";
+  --eva-geist-mono: "Geist Mono";
+  --eva-mincho: Georgia;
+  --eva-serif: Georgia;
+  --eva-wide: "Barlow Condensed";
+  --eva-type: "Courier New";
+}

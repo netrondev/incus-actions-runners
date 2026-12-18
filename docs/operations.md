@@ -32,10 +32,43 @@ The scripts in `vm/` are not part of the image: the host copies its own
 `/opt/gh-runners/vm/*.sh` into every job VM, so changing them needs only `./host/install.sh`
 and a restart of the slots.
 
+### Giving the new image to another host
+
+Export and import as in [host-setup.md](host-setup.md), step 4, but under a new name (`base2`), so the
+image in use stays as the way back. This can be done while a job runs; the import took 40 minutes
+beside one here. Then:
+
+```bash
+incus snapshot create base2 golden
+touch /etc/gh-runners/drain                                         # and wait for the job to end
+sed -i 's|^GOLDEN=.*|GOLDEN=base2/golden|' /etc/gh-runners/config.env
+systemctl restart 'gh-runner@*' && rm /etc/gh-runners/drain           # the supervisor reads it at its start
+```
+
 ## Changing the supervisor
 
 `./host/install.sh`, then restart the slots while they are idle. A restart during a job kills
-the job's VM.
+the job's VM. With the console's helper installed, `console-helper.sh restart <slot>` waits for the
+slot's job to end, restarts it, and leaves it paused if it was paused: don't follow a restart with a
+resume by hand, or a slot someone paused starts taking jobs again.
+
+## Installing packages on a host
+
+Ubuntu's `needrestart` restarts services after a package is installed, Incus among them. That cuts
+off every running job, and can take five minutes. Hold it back:
+
+```bash
+NEEDRESTART_SUSPEND=1 apt-get install -y <package>
+```
+
+Automatic updates (`unattended-upgrades`) can do the same at any time. To keep `needrestart` away from
+Incus (not in use on our machines yet, so not tried):
+
+```bash
+echo '$nrconf{override_rc}{qr(^incus)} = 0;' > /etc/needrestart/conf.d/incus.conf
+```
+
+Then restart Incus yourself after its updates, with the slots paused.
 
 ## What we ran into
 
@@ -76,6 +109,13 @@ umount /var/lib/incus/devices/job-<slot>/config.mount
 lvremove -y <vg>/virtual-machines_job--<slot>        # dashes in the name are doubled
 rmdir /var/lib/incus/devices/job-<slot>/config.mount /var/lib/incus/devices/job-<slot>
 ```
+
+**A runner drops out with `websocket: close 1006 (abnormal closure)`.** Incus was restarted under it,
+here by `needrestart` (above). The slot starts a new VM by itself; a job that was running is lost.
+
+**A job says "ci-cache: the host did not answer in 900s" and builds without a cache.** Fixed: the host
+gave up after a minute when GitHub's "Set up job" step (which downloads the job's actions) was slow,
+and the hook then waited its whole 15 minutes for nothing.
 
 **A VM does not start: `-spice ... Perhaps you want to install qemu-...`.** Install
 `qemu-system-modules-spice` (and the other qemu packages in the setup guide).

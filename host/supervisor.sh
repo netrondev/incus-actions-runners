@@ -29,6 +29,8 @@ POOL="$CACHE_POOL"
 API=https://api.github.com
 STATE_DIR=/run/gh-runners
 STATE="$STATE_DIR/$SLOT.job"            # what cache_attach learnt about the job, for promote
+RUNNING="$STATE_DIR/$SLOT.running"      # there while the runner runs
+CACHE_WAIT=900                          # how long the job's hook waits for its cache (s)
 mkdir -p "$STATE_DIR"
 
 api() {  # api METHOD PATH [JSON]
@@ -41,7 +43,7 @@ vol_exists() { incus storage volume show "$POOL" "$1" >/dev/null 2>&1; }
 destroy() {
   incus delete -f "$VM" >/dev/null 2>&1 || true
   incus storage volume delete "$POOL" "$JOBVOL" >/dev/null 2>&1 || true
-  rm -f "$STATE"
+  rm -f "$STATE" "$RUNNING"
 }
 trap 'destroy; exit 0' TERM INT
 
@@ -106,12 +108,19 @@ vm_no_cache() { log "cache: $1"; incus exec "$VM" -- /opt/ci-cache/mount.sh --no
 # cache volume and attach it. The hook inside the VM holds the job's first step until then.
 cache_attach() {
   local req="" repo run attempt job="" runinfo wf jobname jobid key src note i
-  local pull="" theirs="" ours
-  for i in $(seq 120); do
+  local pull="" theirs="" ours until
+  # "Running job" comes before GitHub's "Set up job" step, which downloads the job's actions and can
+  # take minutes; the hook asks only after it, and then waits CACHE_WAIT. Wait as long as it would.
+  until=$(( $(date +%s) + CACHE_WAIT ))
+  while [ -e "$RUNNING" ] && [ "$(date +%s)" -lt "$until" ]; do
     req=$(incus exec "$VM" -- head -c 500 /home/runner/.ci-cache-request 2>/dev/null) && [ -n "$req" ] && break
-    sleep 0.5
+    req=""; sleep 1
   done
-  [ -n "$req" ] || { log "cache: the job's hook sent no request"; return; }
+  if [ -z "$req" ]; then
+    if [ -e "$RUNNING" ]; then log "cache: the job's hook sent no request in ${CACHE_WAIT}s"
+    else log "cache: the job ended before its hook asked for a cache"; fi
+    return
+  fi
   repo=$(sed -n 's/^repo=//p' <<<"$req" | head -1)
   run=$(sed -n 's/^run=//p' <<<"$req" | head -1)
   attempt=$(sed -n 's/^attempt=//p' <<<"$req" | head -1)
@@ -304,11 +313,12 @@ while :; do
   printf %s "$jit" | incus file push -q --uid "$uid" --gid "$gid" --mode 600 - "$VM/home/runner/.jit"
   log "listening for a job"
   # The runner's output goes to the journal; its "Running job" line starts cache_attach.
+  : > "$RUNNING"
   (
     timeout "$JOB_MAX" incus exec "$VM" --cwd /home/runner/actions-runner --user "$uid" --group "$gid" \
       --env HOME=/home/runner --env USER=runner --env LANG=C.UTF-8 \
       --env PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-      --env ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/ci-cache/hook.sh --env CI_CACHE_WAIT=900 \
+      --env ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/ci-cache/hook.sh --env CI_CACHE_WAIT="$CACHE_WAIT" \
       --env ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/ci-cache/job-completed.sh \
       -- sh -c 'j=$(cat ~/.jit); rm -f ~/.jit; exec ./run.sh --jitconfig "$j"' 2>&1 \
     | { started=
@@ -317,6 +327,7 @@ while :; do
           # (Its own stdin: incus commands read theirs, and this loop's is the runner's output.)
           if [ -z "$started" ] && [[ "$line" == *"Running job:"* ]]; then started=1; cache_attach </dev/null & fi
         done
+        rm -f "$RUNNING"   # cache_attach stops waiting for a request
         wait; }
   ) &
   wait $!; log "runner exited"

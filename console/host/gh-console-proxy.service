@@ -1,0 +1,37 @@
+# The proxy through which VMs that may only reach listed sites reach them (console-net.py).
+# Started and stopped by console-helper.sh, as the rules need it.
+[Unit]
+Description=Allowed sites for VMs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=haproxy
+Group=haproxy
+RuntimeDirectory=gh-console-proxy
+RuntimeDirectoryMode=0700
+ExecStartPre=+/bin/sh -c 'for n in 1 2 3; do ip addr replace 198.18.0.$n/32 dev lo; done'
+ExecStart=/usr/sbin/haproxy -Ws -f /etc/gh-console/proxy.cfg
+ExecReload=/usr/sbin/haproxy -c -q -f /etc/gh-console/proxy.cfg
+ExecReload=/bin/kill -USR2 $MAINPID
+KillMode=mixed
+Restart=always
+RestartSec=5
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+MemoryMax=512M
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target
