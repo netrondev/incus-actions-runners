@@ -1,0 +1,8 @@
+[Unit]
+Description=Stop the agent VMs nobody uses, and save them (runner console)
+After=incus.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/gh-runners/runner-helper agent-idle
+TimeoutStartSec=1h

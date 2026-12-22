@@ -4,8 +4,10 @@ Self-hosted GitHub Actions runners for a home lab: every job runs in its own thr
 [Incus](https://linuxcontainers.org/incus/) virtual machine, with a build cache that survives
 from job to job and is shared between runner machines.
 
-It is a few hundred lines of bash and one systemd unit per runner. There is no controller and no
-Kubernetes.
+It is one Rust workspace that builds two programs: `runner-helper`, which runs on each runner machine
+(one systemd unit per runner) and inside its VMs, and `runner-console`, an optional web page on your own
+computer to watch and steer them, which also gives AI sessions VMs of their own over MCP. There is no
+controller and no Kubernetes.
 
 [![Timelapse of three runner machines working through a night of jobs](timelapse/timelapse.gif)](timelapse/timelapse.mp4)
 
@@ -43,8 +45,10 @@ On a new runner machine, as root:
 ```bash
 git clone https://github.com/netrondev/incus-actions-runners && cd incus-actions-runners
 # 1. Packages, storage pool, network and base image: docs/host-setup.md
-# 2. Scripts, unit and example configuration:
-./host/install.sh
+# 2. The program, its units and example configuration. Build it here, or on another computer:
+rustup target add x86_64-unknown-linux-musl
+cargo build --release -p runner-helper --target x86_64-unknown-linux-musl
+./target/x86_64-unknown-linux-musl/release/runner-helper install <your user>
 # 3. Settings and the token:
 editor /etc/gh-runners/config.env /etc/gh-runners/cache.env
 install -m 600 /dev/stdin /etc/gh-runners/token      # paste the token, then Ctrl-D
@@ -59,13 +63,15 @@ Then point a workflow at it: [examples/ci.yml](examples/ci.yml).
 
 | Path | What it is |
 |---|---|
-| [host/supervisor.sh](host/supervisor.sh) | The slot loop: runner registration, VM, cache attach, cache update, sharing. |
-| [host/provision-base.sh](host/provision-base.sh) | Builds the base image's contents inside a VM. |
-| [host/install.sh](host/install.sh) | Copies everything into place on a host. |
-| `host/*.example` | `config.env`, `cache.env` and per-slot settings, commented. |
-| [vm/](vm/) | What the host puts in each job VM: the job-started hook, the cache mount script, and a hook that reports out-of-memory kills. |
+| [helper/](helper/) | `runner-helper`, everything that happens on a runner machine. |
+| [helper/src/supervisor.rs](helper/src/supervisor.rs) | The slot loop: runner registration, VM, cache attach, cache update, sharing. |
+| [helper/src/inside.rs](helper/src/inside.rs) | What happens inside a VM: the job hooks, mounting the cache, reporting out-of-memory kills, SSH. The host copies its own program into each VM for this. |
+| [helper/src/setup.rs](helper/src/setup.rs) | What is installed in the base image and the other VMs. |
+| [helper/src/install.rs](helper/src/install.rs) | Puts everything in place on a host. |
+| [helper/host/](helper/host/) | The systemd units, and `config.env`, `cache.env` and per-slot settings, commented. |
+| [common/](common/) | What both programs share: one version for the whole repository, and a fingerprint of the helper's code. |
 | [nas/](nas/) | The rsync daemon container that serves shared caches and images. |
-| [console/](console/) | Optional: a local web page to watch and pause the runners, lend a GPU to Ollama or ComfyUI, cap the VMs' internet, set what they may reach, and run untrusted code in a sandbox VM. |
+| [console/](console/) | Optional: a local web page to watch and pause the runners, lend a GPU to Ollama or ComfyUI, cap the VMs' internet, set what they may reach, and run untrusted code in a sandbox VM; and VMs for AI sessions over MCP. |
 | [docs/host-setup.md](docs/host-setup.md) | Setting up a machine from nothing. |
 | [docs/caches.md](docs/caches.md) | How the caches work, who may write them, and how they are shared. |
 | [docs/nas.md](docs/nas.md) | The storage box. |
@@ -77,8 +83,8 @@ Then point a workflow at it: [examples/ci.yml](examples/ci.yml).
   destroyed afterwards. Egress to private address ranges is rejected at the bridge. Read
   [docs/caches.md](docs/caches.md) for what a malicious pull request can and cannot do.
 - **The cache layout is built around Rust** (`~/.cargo`, `~/.rustup`, and the checkout with its
-  `target/`). [vm/mount.sh](vm/mount.sh) is where to change that.
-- **The package list in `provision-base.sh` is one project's.** Replace it with what your builds
+  `target/`). `mounted` in [helper/src/inside.rs](helper/src/inside.rs) is where to change that.
+- **The package list in [setup.rs](helper/src/setup.rs) is one project's.** Replace it with what your builds
   need.
 - It runs three machines here; it has not been tried anywhere else.
 

@@ -16,12 +16,19 @@ export interface Place { to: string; port: string; proto: "" | "tcp" | "udp" }
 /** in_force is null when the machine could not say. */
 export interface Access { group: "jobs" | "gpu" | "sandbox"; mode: "internet" | "only"; allow: Place[]; in_force: boolean | null; refused: string[] }
 export interface Sandbox { state: "none" | "creating" | "running" | "stopped"; phase: string; phase_since: number; cpu: number | null; memory: number | null; room?: number }
-/** An instance the console did not make. Sizes are in bytes; what it uses is missing or 0 when it can't tell. */
+/** A VM an AI session asked for. `state` is "busy" while it is made, started or stopped, and "failed" when there is no VM. */
+export interface Agent {
+  name: string; state: string; phase: string; made_by?: string | null; cpu?: number | null; memory?: number | null;
+  saved?: number | null; unsaved?: boolean; used?: number | null; save?: string | null; ip?: string | null;
+}
+export interface Agents { vms: Agent[]; room: number; pausable: number; idle_after?: number }
+/** An instance the console did not make. Sizes are in bytes; what it uses is missing or 0 when it can't tell.
+ * `template` is the one runner VMs are copied from: it can't be deleted from here. */
 export interface Other {
-  name: string; type: "virtual-machine" | "container"; status: string; since?: string; cpu?: number | null; memory?: number | null;
+  name: string; type: "virtual-machine" | "container"; status: string; since?: string; cpu?: number | null; memory?: number | null; template?: boolean;
   mem_used?: number | null; disk_used?: number | null; disk_total?: number | null;
 }
-export interface Runner { others?: Other[] | null; access?: Access[] | null; sandbox?: Sandbox | null; net?: { cap: number; in_force: boolean; vms: VmNet[] } | null; installed: number; version: number; slots: Slot[]; gpu: Gpu | null; pool: { total: number; used: number } | null }
+export interface Runner { others?: Other[] | null; access?: Access[] | null; sandbox?: Sandbox | null; agents?: Agents | null; net?: { cap: number; in_force: boolean; vms: VmNet[] } | null; installed: number; version: string | number; code?: string; stale?: string[]; slots: Slot[]; gpu: Gpu | null; pool: { total: number; used: number } | null }
 export interface Facts {
   hostname: string; uptime: number; cpus: number; cpu_model: string; load: number; mem_total_kb: number; mem_available_kb: number;
   mem_used_kb: number; mem_shared_kb: number; mem_cache_kb: number; mem?: number[][]; cpu?: number[][]; net_dev?: string; net_rx_rate?: number; net_tx_rate?: number;
@@ -47,8 +54,10 @@ export interface Repo {
   url: string; error?: string; checked_at?: number; runs: Run[]; prs: { totalCount: number; nodes: Pr[] } | null;
   queue: { url: string; entries: { totalCount: number; nodes: QueueEntry[] } } | null;
 }
+/** What the console would install: a machine with another `code` has something else. */
+export interface Release { version: string; code: string }
 export interface State {
-  time: number; hosts: Host[]; repos: string[]; github: Record<string, Repo>; workloads: Workload[]; can_discover: boolean; ui: unknown;
+  time: number; hosts: Host[]; repos: string[]; github: Record<string, Repo>; workloads: Workload[]; release: Release; can_discover: boolean; ui: unknown;
 }
 
 export async function api<T = { message?: string }>(method: string, path: string, body?: unknown): Promise<T> {

@@ -1,8 +1,8 @@
 // What VMs may reach, and the sandbox.
 import { Radio, RadioGroup, RadioIndicator } from "@ui-sdk/react/radio";
-import { Ban, Check, Copy, Eraser, FlaskConical, Globe, Gpu as GpuIcon, Laptop, LoaderCircle, Network, Play, Plus, ScrollText, Server, ShieldAlert, ShieldCheck, Square, Terminal, Trash2, TriangleAlert, Workflow, X, type LucideIcon } from "lucide-react";
+import { Ban, Bot, Check, Copy, Eraser, FlaskConical, Globe, Gpu as GpuIcon, Laptop, LoaderCircle, Network, Play, Plus, Save, ScrollText, Server, ShieldAlert, ShieldCheck, Square, Terminal, Trash2, TriangleAlert, Workflow, X, type LucideIcon } from "lucide-react";
 import { useRef, useState } from "react";
-import { type Access, type Host, type Place, type Runner } from "./api";
+import { type Access, type Agent, type Host, type Place, type Runner } from "./api";
 import type { Actions, Body } from "./panels";
 import { Plate, Since, Window, type Tone } from "./parts";
 
@@ -83,7 +83,7 @@ export function networkPanel(hosts: Host[], act: Actions): Body {
     sub: "What VMs can reach", alert: rows.some(({ a }) => a.in_force === false),
     body: <>
       {rows.length > 0 && <ul className="rows split">{rows.map(({ h, a }) => <AccessRow key={`${h.name}/${a.group}`} host={h} of={a} act={act} label={h.name} />)}</ul>}
-      {old.length > 0 && <p className="notice">To set this on {old.map((h) => h.name).join(" and ")}, update the helper there: <code>console/host/install.sh {old[0].user}@{old[0].address}</code></p>}
+      {old.length > 0 && <p className="notice">To set this on {old.map((h) => h.name).join(" and ")}, update the helper there: <code>runner-console deploy {old[0].user}@{old[0].address}</code></p>}
       {here.length === 0 && <p className="soft">No runner machine is answering.</p>}
     </>,
   };
@@ -152,7 +152,7 @@ export function AccessWindow({ host, of: a, onSet, onClose }: { host: Host; of: 
 }
 
 // --- The sandbox ---
-const HELPER = "/opt/gh-runners/console-helper.sh";
+const HELPER = "/opt/gh-runners/runner-helper";
 export function SandboxRow({ host, runner, act }: { host: Host; runner: Runner; act: Actions }) {
   const box = runner.sandbox!;
   const doing = act.doing(`${host.name}/sandbox`);
@@ -180,6 +180,49 @@ export function SandboxRow({ host, runner, act }: { host: Host; runner: Runner; 
         {(failed || box.state === "creating") && button(ScrollText, "Log", () => act.openLog(host, "sandbox"), true)}
       </div>
     </li>
+  );
+}
+
+// --- VMs that AI sessions asked for ---
+export type AgentAct = "start" | "stop" | "save" | "delete";
+const AGENT: Record<string, Tone> = { running: ["ok", "Running"], stopped: ["neutral", "Stopped", Square], busy: ["warn", "Working"], failed: ["alert", "Failed"] };
+export function AgentRow({ host, vm, act }: { host: Host; vm: Agent; act: Actions }) {
+  const doing = act.doing(`${host.name}/agent-${vm.name}`);
+  const failed = vm.phase.startsWith("failed");
+  const waiting = !failed && vm.state !== "stopped" && vm.phase !== "ready" && vm.phase !== "";
+  const tone: Tone = failed ? AGENT.failed! : waiting && vm.state === "running" ? ["warn", "Starting"] : AGENT[vm.state] ?? ["neutral", vm.state];
+  const button = (Icon: LucideIcon, label: string, onClick: () => void, quiet = false) => <button className={quiet ? "eu-btn quiet" : "eu-btn"} disabled={!!doing} onClick={onClick} aria-label={`${label} ${vm.name}`}><Icon />{label}</button>;
+  return (
+    <li className="top">
+      <div className="what">
+        <div className="line"><b><Bot className="soft" />{vm.name}</b>{vm.cpu && vm.memory && <span className="soft">{vm.cpu} CPUs, {vm.memory} GB</span>}</div>
+        <div className="line">{doing ? <Plate is={["warn", doing, LoaderCircle]} /> : <Plate is={tone} />}{vm.state === "running" && !!vm.used && <span className="soft">used <Since t={vm.used} after=" ago" /></span>}</div>
+        {vm.made_by && <div className="soft">{vm.made_by}</div>}
+        {vm.state === "running" && vm.ip && <div className="soft">agent-{vm.name}.local, {vm.ip}</div>}
+        {failed ? <div className="problem">{vm.phase}</div> : (waiting || (vm.state === "stopped" && vm.phase !== "")) && <div className="soft">{vm.phase}</div>}
+        {vm.save && !vm.save.startsWith("saved") ? <div className={vm.save.startsWith("failed") ? "problem" : "soft"}>{vm.save.startsWith("failed") ? `Not saved: ${vm.save.slice(8)}` : vm.save}</div>
+          : !!vm.saved && <div className="soft">Saved <Since t={vm.saved} after=" ago" /></div>}
+      </div>
+      <div className="actions wrap">
+        {vm.state === "running" && button(Square, "Stop", () => act.agent(host, vm.name, "stop"))}
+        {vm.state === "running" && button(Save, "Save", () => act.agent(host, vm.name, "save"))}
+        {vm.state === "stopped" && button(Play, "Start", () => act.agent(host, vm.name, "start"))}
+        {button(Trash2, "Delete", () => act.openAgent(host, vm.name), true)}
+      </div>
+    </li>
+  );
+}
+export function AgentWindow({ host, vm, act, onClose }: { host: Host; vm: Agent; act: Actions; onClose: () => void }) {
+  const go = (what: AgentAct) => { onClose(); act.agent(host, vm.name, what); };
+  return (
+    <Window title={`Delete ${vm.name} from ${host.name}?`} onClose={onClose}>
+      <div className="stack">
+        <p>The VM goes for good, with everything in it and what was saved of it on the NAS. An AI session may still need it. To free its memory, stopping it is enough: it is saved, and can be started again.</p>
+        <div className="eu-dialog-actions"><button type="button" className="eu-btn" onClick={onClose}><X />Cancel</button>
+          {vm.state === "running" && <button type="button" className="eu-btn" onClick={() => go("stop")}><Square />Stop it instead</button>}
+          <button type="button" className="eu-btn" data-variant="emergency" onClick={() => go("delete")}><Trash2 />Delete for good</button></div>
+      </div>
+    </Window>
   );
 }
 
