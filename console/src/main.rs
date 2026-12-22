@@ -2,8 +2,12 @@
 //! merge queue and switches what the GPUs run.
 
 mod config;
+mod deploy;
 mod github;
 mod hosts;
+mod logins;
+mod mcp;
+mod probe;
 mod web;
 
 use std::{
@@ -58,6 +62,13 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The page has no use for whose VM is whose.
+fn hide_owners(status: &mut Value) {
+    for vm in status["agents"]["vms"].as_array_mut().into_iter().flatten() {
+        vm.as_object_mut().map(|vm| vm.remove("owner"));
+    }
+}
+
 async fn poll_host(app: &App, host: &Host) {
     let probe = app.ssh.probe(host);
     let status = async {
@@ -77,7 +88,8 @@ async fn poll_host(app: &App, host: &Host) {
             answer["online"] = json!(true);
             answer["facts"] = facts;
             match status {
-                Ok(Some(status)) => {
+                Ok(Some(mut status)) => {
+                    hide_owners(&mut status);
                     answer["runner"] = status;
                     answer["you"] = json!(hosts::own_address(&host.address).await);
                 }
@@ -399,6 +411,20 @@ fn config_dir() -> Result<PathBuf> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("deploy") => {
+            let to = args.next().context(
+                "usage: runner-console deploy <user>@<machine> [<the helper to put there>]",
+            )?;
+            return deploy::deploy(&to, args.next().map(PathBuf::from));
+        }
+        Some("version") => {
+            println!("{} ({})", common::VERSION, common::CODE);
+            return Ok(());
+        }
+        _ => {}
+    }
     let path = match std::env::args_os().nth(1) {
         Some(path) => PathBuf::from(path),
         None => config_dir()?.join("config.toml"),
@@ -459,7 +485,7 @@ mod tests {
         add_usage(&Value::Null, &mut first);
         let mut second = answer(15.0, json!([[60, 200], [60, 100], [0, 100]]));
         add_usage(&first, &mut second);
-        let sample = second["facts"]["cpu"][0].as_array().unwrap();
+        let sample = second["facts"]["cpu"][0].as_array().expect("numbers");
         assert_eq!(sample[1..], [json!(50), json!(100), json!(0)]);
 
         // Asked again at once: nothing new, and the next one measures from the older answer.

@@ -3,14 +3,15 @@
 use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, bail};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
-use crate::config::Host;
+use crate::{config::Host, probe};
 
-const HELPER: &str = include_str!("../host/console-helper.sh");
-const PROBE: &str = include_str!("../host/server-probe.sh");
-const HELPER_PATH: &str = "/opt/gh-runners/console-helper.sh";
+/// What this console would put on a machine, to tell which machines have something else.
+pub fn release() -> Value {
+    json!({ "version": common::VERSION, "code": common::CODE })
+}
 
 /// What the helper can be asked. Only these words reach a host's command line.
 pub enum Ask<'a> {
@@ -27,6 +28,39 @@ pub enum Ask<'a> {
     /// Makes the sandbox: its size.
     SandboxCreate(Vec<u8>),
     Sandbox(SandboxAct),
+    /// Makes a VM for an AI session; the helper checks the description.
+    AgentCreate(Vec<u8>),
+    /// The name, and the owner the one who asks claims to be (`logins::owner`); none for the page.
+    Agent(AgentAct, &'a str, Option<&'a str>),
+    /// A VM or container the console did not make; the helper refuses its own and the runners' base.
+    Other(OtherAct, &'a str),
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OtherAct {
+    Stop,
+    Delete,
+}
+
+impl OtherAct {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Stop => "other-stop",
+            Self::Delete => "other-delete",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentAct {
+    Start,
+    Stop,
+    /// The whole VM to the NAS.
+    Save,
+    /// The VM and what was saved of it.
+    Delete,
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -49,6 +83,24 @@ impl SandboxAct {
     }
 }
 
+impl AgentAct {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Start => "agent-start",
+            Self::Stop => "agent-stop",
+            Self::Save => "agent-save",
+            Self::Delete => "agent-delete",
+        }
+    }
+}
+
+fn owned(command: &str, name: &str, owner: Option<&str>) -> Result<String> {
+    let owner = owner.map(word).transpose()?.unwrap_or_default();
+    Ok(format!("{command} {} {owner}", word(name)?)
+        .trim_end()
+        .to_owned())
+}
+
 impl Ask<'_> {
     /// For the log: a workload's description stays out of it, its `env` may hold secrets.
     pub fn label(&self) -> String {
@@ -63,6 +115,9 @@ impl Ask<'_> {
             Self::Net(group, rules) => format!("net {group} {}", String::from_utf8_lossy(rules)),
             Self::SandboxCreate(_) => "sandbox-create".into(),
             Self::Sandbox(act) => format!("sandbox-{}", act.word()),
+            Self::AgentCreate(_) => "agent-create".into(),
+            Self::Agent(act, name, _) => format!("{} {name}", act.word()),
+            Self::Other(act, name) => format!("{} {name}", act.word()),
         }
     }
 }
@@ -79,6 +134,11 @@ impl Ssh {
         let control_dir = base.join("runner-console");
         std::fs::create_dir_all(&control_dir)?;
         Ok(Self { control_dir })
+    }
+
+    /// A folder nobody else can read, gone when you log out.
+    pub fn private_dir(&self) -> &std::path::Path {
+        &self.control_dir
     }
 
     async fn run(
@@ -126,47 +186,61 @@ impl Ssh {
     /// Facts any Linux machine can give.
     pub async fn probe(&self, host: &Host) -> Result<Value> {
         let out = self
-            .run(host, "sh -s", PROBE.as_bytes(), Duration::from_secs(15))
+            .run(host, probe::COMMAND, b"", Duration::from_secs(15))
             .await?;
-        Ok(parse_probe(&out))
+        Ok(probe::facts(&out))
     }
 
     pub async fn helper(&self, host: &Host, ask: Ask<'_>) -> Result<String> {
-        let (args, input, changes) = match ask {
-            Ask::Status => ("status".to_owned(), None, false),
-            Ask::Logs(slot) => (format!("logs {}", word(slot)?), None, false),
-            Ask::Pause(slot) => (format!("pause {}", word(slot)?), None, true),
-            Ask::Resume(slot) => (format!("resume {}", word(slot)?), None, true),
-            Ask::GpuRun(spec) => ("gpu-run".to_owned(), Some(spec), true),
-            Ask::GpuRelease => ("gpu-release".to_owned(), None, true),
-            Ask::Cap(rate) => (format!("cap {rate}"), None, true),
-            Ask::Net(group, rules) => (format!("net {}", word(group)?), Some(rules), true),
-            Ask::SandboxCreate(size) => ("sandbox-create".to_owned(), Some(size), true),
-            Ask::Sandbox(act) => (format!("sandbox-{}", act.word()), None, true),
+        let (args, input, reads) = match ask {
+            Ask::Status => ("status".to_owned(), None, true),
+            Ask::Logs(slot) => (format!("logs {}", word(slot)?), None, true),
+            Ask::Pause(slot) => (format!("pause {}", word(slot)?), None, false),
+            Ask::Resume(slot) => (format!("resume {}", word(slot)?), None, false),
+            Ask::GpuRun(spec) => ("gpu-run".to_owned(), Some(spec), false),
+            Ask::GpuRelease => ("gpu-release".to_owned(), None, false),
+            Ask::Cap(rate) => (format!("cap {rate}"), None, false),
+            Ask::Net(group, rules) => (format!("net {}", word(group)?), Some(rules), false),
+            Ask::SandboxCreate(size) => ("sandbox-create".to_owned(), Some(size), false),
+            Ask::Sandbox(act) => (format!("sandbox-{}", act.word()), None, false),
+            Ask::AgentCreate(spec) => ("agent-create".to_owned(), Some(spec), false),
+            Ask::Agent(act, name, owner) => (owned(act.word(), name, owner)?, None, false),
+            Ask::Other(act, name) => (format!("{} {}", act.word(), word(name)?), None, false),
         };
-        // Reading works before anything is installed, by sending the script along; changing
-        // things needs the installed, root-owned copy.
-        let command = if changes {
-            format!(
-                "[ -x {HELPER_PATH} ] || {{ echo 'the console helper is not installed on this host yet: run console/host/install.sh {}@{}' >&2; exit 1; }}; exec sudo -n {HELPER_PATH} {args}",
-                host.user, host.address
-            )
-        } else {
-            format!(
-                "if [ -x {HELPER_PATH} ]; then exec sudo -n {HELPER_PATH} {args}; else exec sudo -n bash -s -- {args}; fi"
-            )
-        };
-        let stdin = input
-            .as_deref()
-            .unwrap_or(if changes { b"" } else { HELPER.as_bytes() });
-        let limit = Duration::from_secs(if changes { 120 } else { 25 });
-        self.run(host, &command, stdin, limit).await
+        let limit = Duration::from_secs(if reads { 25 } else { 120 });
+        let input = input.unwrap_or_default();
+        self.run(host, &installed(host, &args), &input, limit).await
+    }
+
+    /// A command in an agent VM: what came out of it, and its exit code. `limit` is the command's own.
+    pub async fn agent_run(
+        &self,
+        host: &Host,
+        name: &str,
+        owner: &str,
+        spec: &[u8],
+        limit: Duration,
+    ) -> Result<Value> {
+        let command = installed(host, &owned("agent-run", name, Some(owner))?);
+        let out = self
+            .run(host, &command, spec, limit + Duration::from_secs(45))
+            .await?;
+        serde_json::from_str(out.trim()).context("the command's result was not readable")
     }
 
     pub async fn status(&self, host: &Host) -> Result<Value> {
         let out = self.helper(host, Ask::Status).await?;
         serde_json::from_str(out.trim()).context("the host's status was not readable")
     }
+}
+
+/// Only this program may be run as root there.
+fn installed(host: &Host, args: &str) -> String {
+    let helper = common::HELPER;
+    format!(
+        "[ -x {helper} ] || {{ echo 'the helper is not installed on this machine yet: run runner-console deploy {}@{}' >&2; exit 1; }}; exec sudo -n {helper} {args}",
+        host.user, host.address
+    )
 }
 
 /// This machine's address on the way to a host: what a VM there would call "your computer".
@@ -177,47 +251,15 @@ pub async fn own_address(host: &str) -> Option<String> {
     (!ip.is_loopback() && !ip.is_unspecified()).then(|| ip.to_string())
 }
 
-fn word(s: &str) -> Result<&str> {
+pub fn word(s: &str) -> Result<&str> {
     let ok = s.starts_with(|c: char| c.is_ascii_alphanumeric())
         && s.len() <= 64
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
     if !ok {
-        bail!("not a slot name: {s:?}");
+        bail!("not a proper name: {s:?}");
     }
     Ok(s)
-}
-
-/// `key=value` lines; `gpu` and `container` may repeat. Numbers become numbers.
-fn parse_probe(out: &str) -> Value {
-    let mut facts = Map::new();
-    let (mut gpus, mut containers, mut ticks) = (Vec::new(), Vec::new(), Vec::new());
-    for line in out.lines() {
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        match key {
-            "gpu" => gpus.push(json!(value)),
-            "ticks" => {
-                let pair: Vec<f64> = value.split(' ').filter_map(|n| n.parse().ok()).collect();
-                ticks.push(json!(pair));
-            }
-            "container" => {
-                let (name, status) = value.split_once('\t').unwrap_or((value, ""));
-                containers.push(json!({ "name": name, "status": status }));
-            }
-            _ => {
-                let value = value
-                    .parse::<f64>()
-                    .map_or_else(|_| json!(value), |n| json!(n));
-                facts.insert(key.to_owned(), value);
-            }
-        }
-    }
-    facts.insert("gpus".into(), gpus.into());
-    facts.insert("ticks".into(), ticks.into());
-    facts.insert("containers".into(), containers.into());
-    facts.into()
 }
 
 /// Machines on a /24 that accept SSH connections.
@@ -263,15 +305,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn probe_lines_become_facts() {
-        let v = parse_probe(
-            "hostname=box\ncpus=8\nload=0.25\ngpu=A\ngpu=B\ncontainer=web\tUp 2 days\nticks=5 20\nnoise\n",
+    fn agent_names_and_owners_cannot_carry_shell() {
+        assert_eq!(
+            owned("agent-stop", "fix", Some("ab12")).expect("fine"),
+            "agent-stop fix ab12"
         );
-        assert_eq!(v["hostname"], "box");
-        assert_eq!(v["cpus"], 8.0);
-        assert_eq!(v["ticks"], json!([[5.0, 20.0]]));
-        assert_eq!(v["gpus"].as_array().map(Vec::len), Some(2));
-        assert_eq!(v["containers"][0]["status"], "Up 2 days");
+        assert_eq!(
+            owned("agent-stop", "fix", None).expect("fine"),
+            "agent-stop fix"
+        );
+        assert!(
+            owned("agent-stop", "fix ab12", None).is_err()
+                && owned("agent-stop", "fix", Some("a;b")).is_err()
+        );
+        assert!(
+            owned("agent-stop", "fix", Some("")).is_err(),
+            "an empty owner is not the page"
+        );
     }
 
     #[test]

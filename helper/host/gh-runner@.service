@@ -5,7 +5,9 @@ Wants=network-online.target
 ConditionPathExists=/etc/gh-runners/token
 
 [Service]
-ExecStart=/opt/gh-runners/supervisor.sh %i
+ExecStart=/opt/gh-runners/runner-helper slot %i
+# However it ended, nothing of its job stays behind.
+ExecStopPost=/opt/gh-runners/runner-helper slot-clean %i
 Restart=always
 RestartSec=15
 KillMode=mixed

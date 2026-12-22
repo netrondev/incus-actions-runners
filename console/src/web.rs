@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::{
     App,
     config::{Host, HostKind, Workload},
-    hosts::{self, Ask, SandboxAct},
+    hosts::{self, AgentAct, Ask, OtherAct, SandboxAct},
 };
 
 pub fn router(app: Arc<App>) -> Router {
@@ -35,6 +35,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/hosts/{host}/sandbox", post(sandbox_create))
         .route("/api/hosts/{host}/sandbox/{act}", post(sandbox))
         .route("/api/hosts/{host}/gpu", post(gpu_run).delete(gpu_release))
+        .route("/api/hosts/{host}/agents/{name}/{act}", post(agent))
+        .route("/api/hosts/{host}/others/{name}/{act}", post(other))
+        .route("/mcp", post(crate::mcp::answer))
         .fallback(get(page))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(
@@ -183,6 +186,7 @@ async fn state(State(app): State<Arc<App>>) -> Json<Value> {
         "repos": app.config.repos.clone(),
         "github": *app.repos.read().await,
         "workloads": app.config.workloads,
+        "release": hosts::release(),
         "can_discover": !app.config.discover.is_empty(),
         "ui": settings.ui,
     }))
@@ -337,6 +341,22 @@ async fn sandbox(
 ) -> Reply {
     let host = find_runner(&app, &host).await?;
     act(&app, &host, Ask::Sandbox(what)).await
+}
+
+async fn agent(
+    State(app): State<Arc<App>>,
+    Path((host, name, what)): Path<(String, String, AgentAct)>,
+) -> Reply {
+    let host = find_runner(&app, &host).await?;
+    act(&app, &host, Ask::Agent(what, &name, None)).await
+}
+
+async fn other(
+    State(app): State<Arc<App>>,
+    Path((host, name, what)): Path<(String, String, OtherAct)>,
+) -> Reply {
+    let host = find_runner(&app, &host).await?;
+    act(&app, &host, Ask::Other(what, &name)).await
 }
 
 async fn gpu_release(State(app): State<Arc<App>>, Path(host): Path<String>) -> Reply {

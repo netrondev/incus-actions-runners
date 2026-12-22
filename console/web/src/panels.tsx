@@ -1,14 +1,14 @@
 import {
   ArrowDown, ArrowLeftRight, ArrowUp, Ban, Boxes, CalendarClock, Clock, Container, Download, ExternalLink, Gauge as Gauge2, Globe, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestDraft, Gpu as GpuIcon, HardDrive, HardDriveDownload, HardDriveUpload, Layers, MemoryStick, Monitor, Network,
-  MousePointerClick, Pause, Play, ScrollText, Server, ShieldCheck, SkipForward, Sparkles, TriangleAlert, Undo2, Unplug, Workflow, type LucideIcon,
+  LoaderCircle, MousePointerClick, Pause, Play, ScrollText, Server, ShieldCheck, SkipForward, Sparkles, Square, Trash2, TriangleAlert, Undo2, Unplug, Workflow, X, type LucideIcon,
 } from "lucide-react";
 import { type ReactNode } from "react";
 import { EvaHexField } from "./evangelion/hex-field";
-import { epoch, gib, span, ofTotal, percent, speed, type Access, type Gpu, type Host, type Other, type Repo, type Run, type Runner, type Slot, type State } from "./api";
+import { epoch, gib, span, ofTotal, percent, speed, type Access, type Gpu, type Host, type Other, type Release, type Repo, type Run, type Runner, type Slot, type State } from "./api";
 import { gpuName } from "./dialogs";
-import { AccessRow, SandboxRow, type BoxWindowKind, type Group } from "./network";
+import { AccessRow, AgentRow, SandboxRow, type AgentAct, type BoxWindowKind, type Group } from "./network";
 import { CpuGraphs, MemoryGraph } from "./usage";
-import { Gauge, Mark, Out, Plate, Since, type Tone } from "./parts";
+import { Gauge, Mark, Out, Plate, Since, Window, type Tone } from "./parts";
 
 /** What the panels can ask the app to do. `doing` is what is being done to "host/slot" right now. */
 export interface Actions {
@@ -21,7 +21,11 @@ export interface Actions {
   openAccess: (host: Host, group: Group) => void;
   setAccess: (host: Host, group: Group, rules: Pick<Access, "mode" | "allow">) => void;
   openBox: (host: Host, what: BoxWindowKind) => void;
+  openAgent: (host: Host, name: string) => void;
+  agent: (host: Host, name: string, what: AgentAct) => void;
   sandbox: (host: Host, what: "create" | "start" | "stop" | "wipe" | "delete", size?: object) => void;
+  openOther: (host: Host, name: string) => void;
+  other: (host: Host, name: string, what: "stop" | "delete") => void;
 }
 export interface Body { sub?: ReactNode; body: ReactNode; alert?: boolean }
 
@@ -117,32 +121,74 @@ function GpuRow({ host, runner, act, name }: { host: Host; runner: Runner; act: 
 }
 
 const OTHER: Record<string, Tone> = { Running: ["ok", "Running"], Frozen: ["paused", "Paused"], Error: ["alert", "Error"] };
-function OtherRow({ of: v, runner }: { of: Other; runner: Runner }) {
+function OtherButtons({ of: v, host, act }: { of: Other; host: Host; act: Actions }) {
+  const doing = act.doing(`${host.name}/other-${v.name}`);
+  return <div className="actions wrap">
+    {v.status !== "Stopped" && <button className="eu-btn" disabled={!!doing} onClick={() => act.other(host, v.name, "stop")} aria-label={`Stop ${v.name}`}><Square />Stop</button>}
+    {!v.template && <button className="eu-btn quiet" disabled={!!doing} onClick={() => act.openOther(host, v.name)} aria-label={`Delete ${v.name}`}><Trash2 />Delete</button>}
+  </div>;
+}
+function OtherRow({ of: v, host, runner, act }: { of: Other; host: Host; runner: Runner; act: Actions }) {
   const [memory, inMemory, disk, onDisk] = [v.memory, v.mem_used, v.disk_total, v.disk_used].map((n) => n ?? 0);
   const size = [v.cpu && `${v.cpu} ${v.cpu === 1 ? "CPU" : "CPUs"}`, memory && `${gib(memory)} GB`].filter(Boolean).join(", ");
   const container = v.type === "container";
+  const doing = act.doing(`${host.name}/other-${v.name}`);
   return (
-    <li>
+    <li className="top">
       <div className="what">
         <div className="line"><b>{container ? <Container className="soft" /> : <Monitor className="soft" />}{v.name}</b>{container && <span className="tag">Container</span>}<span className="soft">{size}</span></div>
-        <div className="line"><Plate is={OTHER[v.status] ?? ["warn", v.status]} />{v.status === "Running" && v.since && <span className="soft"><Since t={v.since} /></span>}</div>
+        <div className="line">{doing ? <Plate is={["warn", doing, LoaderCircle]} /> : <Plate is={OTHER[v.status] ?? ["warn", v.status]} />}{v.status === "Running" && v.since && <span className="soft"><Since t={v.since} /></span>}</div>
         {(inMemory > 0 || onDisk > 0) && <div className="gauges">
           {inMemory > 0 && memory > 0 && <Gauge icon={MemoryStick} label="Memory" used={inMemory} total={memory} amount={`${gib(inMemory).toFixed(1)} / ${gib(memory)} GB`} text={`${percent(inMemory, memory)}, its file cache included`} />}
           {onDisk > 0 && disk > 0 && <Gauge icon={HardDrive} label="Disk" used={onDisk} total={disk} amount={ofTotal(onDisk, disk)} text={`${percent(onDisk, disk)} of its disk`} />}</div>}
         {v.status === "Running" && <VmInternet runner={runner} vm={v.name} />}
       </div>
+      {runner.installed > 0 && v.template !== undefined && <OtherButtons of={v} host={host} act={act} />}
     </li>
   );
 }
-/** VMs and containers the console did not make: only to look at. Stopped ones, such as templates, share a line. */
-function OtherRows({ runner }: { runner: Runner }) {
+/** VMs and containers the console did not make. Stopped ones, such as templates, are a short row each. A helper
+ * that does not say which is the runners' base is too old to stop or delete them. */
+function OtherRows({ host, runner, act }: { host: Host; runner: Runner; act: Actions }) {
   const all = runner.others ?? [];
   const stopped = all.filter((v) => v.status === "Stopped");
-  return <>{all.filter((v) => !stopped.includes(v)).map((v) => <OtherRow key={v.name} of={v} runner={runner} />)}
-    {stopped.length > 0 && <li className="soft">Stopped: {stopped.map((v) => v.name + (v.type === "container" ? " (container)" : "")).join(", ")}</li>}</>;
+  return <>{all.filter((v) => !stopped.includes(v)).map((v) => <OtherRow key={v.name} of={v} host={host} runner={runner} act={act} />)}
+    {stopped.map((v) => {
+      const doing = act.doing(`${host.name}/other-${v.name}`);
+      return <li key={v.name} className="small">
+        <div className="what soft"><div className="line">{v.type === "container" ? <Container /> : <Monitor />}{v.name}
+          <span>{doing ?? `stopped${v.type === "container" ? " container" : ""}${v.template ? ", the runners' base" : ""}`}</span></div></div>
+        {runner.installed > 0 && v.template !== undefined && <OtherButtons of={v} host={host} act={act} />}
+      </li>;
+    })}</>;
+}
+/** Deleting one the console did not make: it may be someone's work. */
+export function OtherWindow({ host, of: v, act, onClose }: { host: Host; of: Other; act: Actions; onClose: () => void }) {
+  const go = (what: "stop" | "delete") => { onClose(); act.other(host, v.name, what); };
+  const what = v.type === "container" ? "container" : "VM";
+  return (
+    <Window title={`Delete ${v.name} from ${host.name}?`} onClose={onClose}>
+      <div className="stack">
+        <p>The {what} goes for good, with its disk and snapshots. The console did not make it, so someone may still be using it. This can’t be undone.{v.status !== "Stopped" && ` To free its memory, stopping it is enough.`}</p>
+        <div className="eu-dialog-actions"><button type="button" className="eu-btn" onClick={onClose}><X />Cancel</button>
+          {v.status !== "Stopped" && <button type="button" className="eu-btn" onClick={() => go("stop")}><Square />Stop it instead</button>}
+          <button type="button" className="eu-btn" data-variant="emergency" onClick={() => go("delete")}><Trash2 />Delete for good</button></div>
+      </div>
+    </Window>
+  );
 }
 
-export function hostPanel(host: Host, act: Actions): Body {
+/** The version of this repository's scripts on a machine: amber unless they are the ones this console has, and run. */
+function Version({ runner: r, release, host }: { runner: Runner; release: Release; host: Host }) {
+  if (!r.installed) return null;
+  const same = r.code === release.code;
+  const there = typeof r.version === "string" && r.version ? `v${r.version}` : "old version";
+  const note = !same ? (r.version === release.version ? ", another build" : `, console is v${release.version}`) : r.stale?.length ? `, ${r.stale.join(" and ")} not restarted` : "";
+  const why = !same ? `Bring it up to date with runner-console deploy ${host.user}@${host.address}` : note ? "The helper is up to date; these slots still run the older one until they are restarted" : "The helper on this machine is the one that belongs to this console";
+  return <> · <span className={note ? "warn" : undefined} title={why}>{there}{note}</span></>;
+}
+
+export function hostPanel(host: Host, act: Actions, release: Release): Body {
   const n = host.now;
   if (!n) return { sub: host.address, body: <p className="soft">Asking…</p> };
   if (!n.online) return { sub: host.address, alert: true, body: <><Plate is={["alert", "Not answering", Unplug]} /><p className="problem">{n.error}</p></> };
@@ -150,7 +196,7 @@ export function hostPanel(host: Host, act: Actions): Body {
   const r = n.runner;
   const up = f.containers.filter((c) => /^Up/.test(c.status) && !/unhealthy/.test(c.status)).length;
   return {
-    sub: <>{host.address} · up {span(f.uptime)}</>,
+    sub: <>{host.address} · up {span(f.uptime)}{r && <Version runner={r} release={release} host={host} />}</>,
     alert: r?.slots.some(broken),
     body: <>
       <p className="soft">{[f.cpu_model || `${f.cpus} CPUs`, ...f.gpus.map((g) => g.match(/\[((?:GeForce|Radeon|RTX|Quadro|HD|UHD|Iris)[^\]]*)\]/)?.[1] ?? g)].join(" · ")}</p>
@@ -166,11 +212,12 @@ export function hostPanel(host: Host, act: Actions): Body {
           <br /><span className="soft">{r.net.in_force ? "Local network not capped" : <span className="problem">Set, but not in force. Set it again.</span>}</span></span>
         <button className="eu-btn" disabled={!!act.doing(`${host.name}/cap`) || !r.installed} onClick={() => act.openCap(host)}><Gauge2 />{act.doing(`${host.name}/cap`) ?? "Change"}</button></div>}
       {n.error && <p className="problem">Runner status: {n.error}</p>}
-      {r?.installed === 0 && <p className="notice">Watching only. To pause runners and switch the GPU from here, install the helper: <code>console/host/install.sh {host.user}@{host.address}</code></p>}
+      {r?.installed === 0 && <p className="notice">Watching only. To pause runners and switch the GPU from here, install the helper: <code>runner-console deploy {host.user}@{host.address}</code></p>}
       {r && <ul className="rows">{r.slots.map((s) => <SlotRow key={s.name} host={host} slot={s} runner={r} act={act} />)}
         {r.gpu && <GpuRow name="GPU" host={host} runner={r} act={act} />}
         {r.sandbox && r.installed > 0 && r.access && <SandboxRow host={host} runner={r} act={act} />}
-        <OtherRows runner={r} /></ul>}
+        {r.agents?.vms.map((vm) => <AgentRow key={vm.name} host={host} vm={vm} act={act} />)}
+        <OtherRows host={host} runner={r} act={act} /></ul>}
       {r?.access && <details open={r.access.some((a) => a.in_force === false) || undefined}><summary><ShieldCheck /> What its VMs can reach</summary>
         <ul className="rows">{r.access.filter((a) => a.group !== "sandbox" || ["running", "stopped"].includes(r.sandbox?.state ?? "")).map((a) => <AccessRow key={a.group} host={host} of={a} act={act} />)}</ul></details>}
       {f.containers.length > 0 && <details><summary><Boxes /> {f.containers.length} containers, {up === f.containers.length ? "all up" : `${f.containers.length - up} with problems`}</summary>

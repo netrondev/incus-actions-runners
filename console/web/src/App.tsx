@@ -9,8 +9,8 @@ import { EvaStatTile } from "./evangelion/sync/stat-tile";
 import { api, setClock, type Host, type State } from "./api";
 import { CapWindow, FindWindow, GpuWindow, LogWindow } from "./dialogs";
 import { Draft, Out, Pick, ShellElement } from "./parts";
-import { AccessWindow, networkPanel, SandboxWindow, type BoxWindowKind, type Group } from "./network";
-import { broken, fieldPanel, gpusPanel, hostPanel, prsPanel, queuePanel, runsPanel, type Actions, type Body } from "./panels";
+import { AccessWindow, networkPanel, AgentWindow, SandboxWindow, type BoxWindowKind, type Group } from "./network";
+import { broken, fieldPanel, gpusPanel, hostPanel, OtherWindow, prsPanel, queuePanel, runsPanel, type Actions, type Body } from "./panels";
 import "./console.css";
 
 // --- What the user has customized, saved by the app in settings.json ---
@@ -25,7 +25,7 @@ function readUi(saved: unknown): Ui {
 }
 
 interface Panel { icon: LucideIcon; id: string; name: string; sub?: string; w: number; draw: () => Body }
-type Popup = { kind: "log"; host: string; slot: string } | { kind: "gpu"; host: string } | { kind: "cap"; host: string } | { kind: "access"; host: string; group: Group } | { kind: "box"; host: string; what: BoxWindowKind } | { kind: "find" } | null;
+type Popup = { kind: "log"; host: string; slot: string } | { kind: "gpu"; host: string } | { kind: "cap"; host: string } | { kind: "access"; host: string; group: Group } | { kind: "box"; host: string; what: BoxWindowKind } | { kind: "agent"; host: string; name: string } | { kind: "other"; host: string; name: string } | { kind: "find" } | null;
 interface Toast { id: number; text: string; bad: boolean }
 const enc = encodeURIComponent;
 
@@ -92,6 +92,12 @@ export function App() {
     openBox: (host, what) => setPopup({ kind: "box", host: host.name, what }),
     sandbox: (host, what, size) => run(`${host.name}/sandbox`, { create: "Starting…", start: "Starting…", stop: "Stopping…", wipe: "Wiping…", delete: "Removing…" }[what], "POST",
       `/api/hosts/${enc(host.name)}/sandbox${what === "create" ? "" : `/${what}`}`, size),
+    openAgent: (host, name) => setPopup({ kind: "agent", host: host.name, name }),
+    agent: (host, name, what) => run(`${host.name}/agent-${name}`, { start: "Starting…", stop: "Stopping…", save: "Saving…", delete: "Deleting…" }[what], "POST",
+      `/api/hosts/${enc(host.name)}/agents/${enc(name)}/${what}`),
+    openOther: (host, name) => setPopup({ kind: "other", host: host.name, name }),
+    other: (host, name, what) => run(`${host.name}/other-${name}`, { stop: "Stopping…", delete: "Deleting…" }[what], "POST",
+      `/api/hosts/${enc(host.name)}/others/${enc(name)}/${what}`),
     openLog: (host, slot) => setPopup({ kind: "log", host: host.name, slot }),
   };
 
@@ -102,7 +108,7 @@ export function App() {
   const all: Panel[] = [
     { icon: Hexagon, id: "field", name: "Fleet", w: 1, draw: () => fieldPanel(data) },
     { icon: ShieldCheck, id: "network", name: "Network access", w: 2, draw: () => networkPanel(data.hosts, act) },
-    ...data.hosts.map((h): Panel => ({ icon: Server, id: `host:${h.name}`, name: h.name, w: 1, draw: () => hostPanel(h, act) })),
+    ...data.hosts.map((h): Panel => ({ icon: Server, id: `host:${h.name}`, name: h.name, w: 1, draw: () => hostPanel(h, act, data.release) })),
     { icon: Gpu, id: "gpus", name: "GPUs", w: 1, draw: () => gpusPanel(data.hosts, act) },
     ...data.repos.flatMap((repo): Panel[] => {
       const r = data.github[repo];
@@ -216,6 +222,8 @@ export function App() {
         {popup?.kind === "access" && popupHost?.now?.runner?.access?.filter((a) => a.group === popup.group).map((a) => <AccessWindow key={`${popupHost.name}/${a.group}`} host={popupHost} of={a} onClose={() => setPopup(null)}
           onSet={(rules) => { setPopup(null); act.setAccess(popupHost, a.group, rules); }} />)}
         {popup?.kind === "box" && popupHost?.now?.runner?.sandbox && <SandboxWindow host={popupHost} runner={popupHost.now.runner} what={popup.what} act={act} onClose={() => setPopup(null)} />}
+        {popup?.kind === "agent" && popupHost?.now?.runner?.agents?.vms.filter((v) => v.name === popup.name).map((v) => <AgentWindow key={v.name} host={popupHost} vm={v} act={act} onClose={() => setPopup(null)} />)}
+        {popup?.kind === "other" && popupHost?.now?.runner?.others?.filter((v) => v.name === popup.name).map((v) => <OtherWindow key={v.name} host={popupHost} of={v} act={act} onClose={() => setPopup(null)} />)}
         {popup?.kind === "find" && <FindWindow data={data} onAdded={refresh} onClose={() => setPopup(null)} />}
         <div className="eu-toast-stack toasts" role="status" aria-live="polite">
           {toasts.map((t) => <div key={t.id} className="eu-toast" data-variant={t.bad ? "emergency" : "mint"}>{t.bad ? <TriangleAlert className="mark alert" /> : <Check className="mark ok" />}<span className="eu-toast-msg">{t.text}</span>

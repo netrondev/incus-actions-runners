@@ -1,5 +1,5 @@
-# The proxy through which VMs that may only reach listed sites reach them (console-net.py).
-# Started and stopped by console-helper.sh, as the rules need it.
+# The proxy through which VMs that may only reach listed sites reach them (rules.rs).
+# Started and stopped by runner-helper, as the rules need it.
 [Unit]
 Description=Allowed sites for VMs
 After=network-online.target
@@ -11,7 +11,9 @@ User=haproxy
 Group=haproxy
 RuntimeDirectory=gh-console-proxy
 RuntimeDirectoryMode=0700
-ExecStartPre=+/bin/sh -c 'for n in 1 2 3; do ip addr replace 198.18.0.$n/32 dev lo; done'
+ExecStartPre=+ip addr replace 198.18.0.1/32 dev lo
+ExecStartPre=+ip addr replace 198.18.0.2/32 dev lo
+ExecStartPre=+ip addr replace 198.18.0.3/32 dev lo
 ExecStart=/usr/sbin/haproxy -Ws -f /etc/gh-console/proxy.cfg
 ExecReload=/usr/sbin/haproxy -c -q -f /etc/gh-console/proxy.cfg
 ExecReload=/bin/kill -USR2 $MAINPID

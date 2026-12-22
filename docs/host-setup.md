@@ -67,8 +67,7 @@ no build cache.
 ```bash
 incus launch images:ubuntu/resolute/cloud base --vm \
   -c security.secureboot=false -c limits.cpu=8 -c limits.memory=8GiB </dev/null
-incus file push host/provision-base.sh base/root/
-incus exec base -- /root/provision-base.sh
+./target/x86_64-unknown-linux-musl/release/runner-helper setup-base base    # --nvidia base: with a GPU's driver
 incus exec base -- truncate -s 0 /etc/machine-id
 incus stop base
 incus snapshot create base golden
@@ -79,11 +78,11 @@ VM's DHCP client ID is made from it, and every copy of the snapshot would ask th
 same address. With the file empty, each job VM makes its own ID on its first boot. Empty it
 again every time `base` has been started (see [operations.md](operations.md)).
 
-[host/provision-base.sh](../host/provision-base.sh) installs packages, creates the `runner` user
+`setup-base` ([helper/src/setup.rs](../helper/src/setup.rs)) installs packages, creates the `runner` user
 (uid 1001, with sudo), a 16 GB swap file, rustup and the runner. Edit its package list first.
 Three things in it matter to the rest of the setup:
 
-- `/opt/ci-cache/` must exist: the host copies its hook and mount scripts there for each job.
+- `/opt/ci-cache/` must exist: the host copies its program and the job hooks there for each job.
 - The Incus agent's service gets `OOMPolicy=continue`. The runner and all job processes run
   inside that service; with the default, one out-of-memory kill stops the whole runner and
   GitHub shows only "The operation was canceled".
@@ -103,11 +102,13 @@ incus snapshot create base golden
 
 The import writes the whole root volume and takes a while (20 minutes for 200 GiB here).
 
-## 5. Scripts and configuration
+## 5. The program and its configuration
 
 ```bash
-./host/install.sh
+./target/x86_64-unknown-linux-musl/release/runner-helper install <your user>
 ```
+
+From another computer, where you built both programs: `runner-console deploy <user>@<machine>`.
 
 Then edit, in `/etc/gh-runners/` (directory 0700, files 0600, all root):
 

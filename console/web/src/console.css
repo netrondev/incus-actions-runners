@@ -149,6 +149,9 @@ details summary { cursor: pointer; color: var(--eu-muted); }
 /* In a wide panel, two machines side by side. */
 @container (min-width: 760px) { .rows.split { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; } .rows.split > li:nth-child(2) { border-top: 0; padding-top: 0; } }
 .actions.wrap { flex-wrap: wrap; flex-shrink: 1; }
+/* A stopped VM the console did not make: one short line. */
+.rows > li.small { padding: 6px 0; }
+.console.console.console .rows > li.small .eu-btn { min-height: 0; padding: 5px 9px; font-size: 12px; }
 .adder, .command { display: flex; gap: 8px; align-items: stretch; }
 .adder .eu-input { flex: 1; min-width: 0; }
 .command code { flex: 1; min-width: 0; padding: 9px 11px; border: 1px solid var(--eu-border-soft); background: var(--eu-bg); overflow-wrap: anywhere; font: 400 13px/1.45 var(--eva-mono), monospace; }

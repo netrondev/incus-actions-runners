@@ -28,9 +28,8 @@ incus snapshot delete base golden && incus snapshot create base golden
 rm /etc/gh-runners/drain
 ```
 
-The scripts in `vm/` are not part of the image: the host copies its own
-`/opt/gh-runners/vm/*.sh` into every job VM, so changing them needs only `./host/install.sh`
-and a restart of the slots.
+What runs inside a job VM besides the job (hooks, cache mount) is not part of the image: the host copies
+its own program into every one, so changing it needs only an update of the helper and a restart of the slots.
 
 ### Giving the new image to another host
 
@@ -45,12 +44,26 @@ sed -i 's|^GOLDEN=.*|GOLDEN=base2/golden|' /etc/gh-runners/config.env
 systemctl restart 'gh-runner@*' && rm /etc/gh-runners/drain           # the supervisor reads it at its start
 ```
 
-## Changing the supervisor
+## Updating
 
-`./host/install.sh`, then restart the slots while they are idle. A restart during a job kills
-the job's VM. With the console's helper installed, `console-helper.sh restart <slot>` waits for the
-slot's job to end, restarts it, and leaves it paused if it was paused: don't follow a restart with a
-resume by hand, or a slot someone paused starts taking jobs again.
+```bash
+cargo build --release -p runner-helper --target x86_64-unknown-linux-musl && cargo build --release -p runner-console
+./target/release/runner-console deploy <user>@<machine>
+ssh <user>@<machine> sudo /opt/gh-runners/runner-helper restart <slot>       # each slot
+```
+
+A deploy touches no slot: a running one keeps the program it was started with, and the console says
+which do. `restart` waits for the slot's job to end, restarts it, and leaves it paused if it was paused:
+don't follow a restart with a resume by hand, or a slot someone paused starts taking jobs again.
+(`systemctl restart` during a job kills the job's VM.)
+
+### From the bash version
+
+The repository was bash until 0.3. The settings in `/etc/gh-runners`, the caches and the base image stay
+as they are. After the deploy, remove a drop-in of your own that sets another `ExecStart`
+(`systemctl cat gh-runner@<slot>` shows them), restart the slots as above, and delete `/opt/gh-runners/*.sh`,
+`console-net.py` and `vm/` but not `console-helper.sh`, which is now another name of the program, for
+consoles that are still the old version.
 
 ## Installing packages on a host
 
@@ -61,30 +74,45 @@ off every running job, and can take five minutes. Hold it back:
 NEEDRESTART_SUSPEND=1 apt-get install -y <package>
 ```
 
-Automatic updates (`unattended-upgrades`) can do the same at any time. To keep `needrestart` away from
-Incus (not in use on our machines yet, so not tried):
+Automatic updates (`unattended-upgrades`) do the same, at a time of their own: they install in batches,
+and `needrestart` restarts Incus after each one. One morning that was four restarts in seven minutes, two
+jobs lost, and a GPU switch that failed halfway. Our hosts have automatic installs turned off (the package
+lists are still refreshed, which installs nothing):
+
+```bash
+sed -i 's/^APT::Periodic::Unattended-Upgrade "1";/APT::Periodic::Unattended-Upgrade "0";/' /etc/apt/apt.conf.d/20auto-upgrades
+apt-config dump APT::Periodic::Unattended-Upgrade    # should say "0"
+```
+
+Then update a host yourself now and then, with its slots paused and their jobs finished:
+
+```bash
+apt-get update && apt-get upgrade -y    # needrestart may restart Incus here, which is fine now
+```
+
+To keep automatic updates instead, keep `needrestart` away from Incus (not tried on our machines):
 
 ```bash
 echo '$nrconf{override_rc}{qr(^incus)} = 0;' > /etc/needrestart/conf.d/incus.conf
 ```
 
-Then restart Incus yourself after its updates, with the slots paused.
+and restart Incus yourself after its updates, with the slots paused.
 
 ## What we ran into
 
 **A job's steps all say "The operation was canceled".** A process in the VM was killed for
 memory, and systemd then stopped the whole Incus agent service, runner included. Fixed in the
-base image with `OOMPolicy=continue`. [vm/job-completed.sh](../vm/job-completed.sh) now adds an
+base image with `OOMPolicy=continue`. The job-completed hook now adds an
 error annotation naming the killed process, and the supervisor logs it on the host.
 
 **A job hangs in "Set up runner" (the job-started hook).** The hook is waiting for the host to
 mount the cache. Look at the slot's journal. The one time it happened here, an `incus storage
-volume create` was waiting on stdin: every `incus` command the supervisor runs from its log
-loop needs `</dev/null`, because that loop's stdin is the runner's output.
+volume create` was waiting on stdin: `incus` commands in scripts need `</dev/null`. (The helper always
+gives them one.)
 
 **A hook fails the job though it "does nothing".** The runner starts hooks with
-`bash -e -o pipefail`. A `grep` that finds nothing is then fatal. The hooks here begin with
-`set +e +o pipefail`.
+`bash -e -o pipefail`. A `grep` that finds nothing is then fatal. The hooks here only start the
+helper's copy in the VM.
 
 **`could not register a runner` with HTTP 422 and 409 in the journal.** GitHub still has a
 runner of this name marked busy, after its VM was destroyed mid-job (a restart of the slot, a

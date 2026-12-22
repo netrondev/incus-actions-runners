@@ -7,7 +7,7 @@ the workflow file and the job's name: job `test` of `ci.yml` in `your-org/app` h
 `cache-app-ci-test`. Renaming the job or the workflow file starts a new cache.
 
 Inside a job VM the volume is mounted at `/mnt/ci-cache` and its folders are bind-mounted where
-the job expects them ([vm/mount.sh](../vm/mount.sh)):
+the job expects them ([helper/src/inside.rs](../helper/src/inside.rs)):
 
 | On the volume | In the VM | Holds |
 |---|---|---|
@@ -24,7 +24,7 @@ A cache nobody has written yet starts as a copy of the volume named in `CACHE_SE
 
 ## The life of a job's cache
 
-1. The runner starts the job and runs the job-started hook ([vm/hook.sh](../vm/hook.sh)), which
+1. The runner starts the job and runs the job-started hook (`job-started` in the same file), which
    writes which run this is and waits.
 2. The host reads that as a hint only, and asks GitHub's API which job this runner is running.
    The runner's name cannot be forged there: this host registered it.
