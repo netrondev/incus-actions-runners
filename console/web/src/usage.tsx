@@ -23,13 +23,13 @@ function timeAt(e: PointerEvent<HTMLElement>, history: number[][]): number | und
   return history[Math.max(0, Math.min(history.length - 1, i))]?.[0];
 }
 
-/** Each sample: [time, all cores, core 0, core 1, ...], in percent. */
-export function CpuGraphs({ history, load }: { history: number[][]; load: number }) {
+/** Each sample: [time, all cores, core 0, core 1, ...], in percent. `idle` is said while the pointer is elsewhere. */
+export function CpuGraphs({ history, idle, core = "Core" }: { history: number[][]; idle: string; core?: string }) {
   const [at, setAt] = useState<{ core: number; time?: number } | null>(null); // core -1: all
   const cores = (history.at(-1)?.length ?? 2) - 2;
   const mark = at?.time === undefined ? -1 : history.findIndex((s) => s[0] === at.time);
   const sample = history[mark] ?? history.at(-1);
-  const what = at && at.core >= 0 ? `Core ${at.core}` : mark >= 0 ? `${span(now() - history[mark][0])} ago` : `load ${load}`;
+  const what = at && at.core >= 0 ? `${core} ${at.core}` : mark >= 0 ? `${span(now() - history[mark][0])} ago` : idle;
   return (
     <div className="cpu" onPointerLeave={() => setAt(null)}>
       <div className="cpu-head"><span className="eu-field-label"><Cpu /> CPU</span><span className="soft figures">{what}</span>
@@ -37,7 +37,7 @@ export function CpuGraphs({ history, load }: { history: number[][]; load: number
       <div className="graph all" role="img" aria-label={`CPU, all cores: ${history.at(-1)?.[1] ?? "?"}%`} onPointerMove={(e) => setAt({ core: -1, time: timeAt(e, history) })}><Graph values={history.map((s) => s[1])} mark={mark < 0 ? undefined : mark} /></div>
       {cores > 0 && <div className="cores" style={{ gridTemplateColumns: `repeat(${cores % 8 ? Math.min(cores, 6) : 8}, 1fr)` }}>
         {Array.from({ length: cores }, (_, c) => (
-          <div key={c} className="graph" role="img" aria-label={`Core ${c}: ${history.at(-1)![c + 2]}%`} onPointerEnter={() => setAt({ core: c })}><Graph values={history.map((s) => s[c + 2])} /></div>
+          <div key={c} className="graph" role="img" aria-label={`${core} ${c}: ${history.at(-1)![c + 2]}%`} onPointerEnter={() => setAt({ core: c })}><Graph values={history.map((s) => s[c + 2])} /></div>
         ))}</div>}
     </div>
   );

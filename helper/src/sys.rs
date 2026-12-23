@@ -168,6 +168,8 @@ pub struct Paths {
     pub proc: PathBuf,
     /// /sys
     pub sys: PathBuf,
+    /// /run/incus: <instance>/qemu.pid.
+    pub incus: PathBuf,
 }
 
 impl Paths {
@@ -188,6 +190,7 @@ impl Paths {
             leases: at("/var/lib/incus/networks"),
             proc: at("/proc"),
             sys: at("/sys"),
+            incus: at("/run/incus"),
         }
     }
 }

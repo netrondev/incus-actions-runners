@@ -21,7 +21,8 @@ repository, so console and helpers belong together: the title says when a machin
 another build of the same one, and which slots haven't been restarted since an update.
 
 A machine's panel also lists every other Incus VM and container on it, such as ones you made by hand:
-its size, how long it has been up and what it uses. **Stop** stops one (cleanly, then by force after 30
+its size, how long it has been up and what it uses: a CPU graph like a machine's, one small graph per vCPU (read on
+the host from each vCPU's QEMU thread, so nothing runs inside the VM; a container gets one graph), memory and disk. **Stop** stops one (cleanly, then by force after 30
 seconds) and **Delete** removes it with its snapshots, after asking. Stopped ones, such as the base images,
 get one short line each. The helper refuses the console's own VMs (job, GPU, sandbox and agent VMs have
 their own buttons), and never deletes the instance the runners are copied from (`GOLDEN`). There is no

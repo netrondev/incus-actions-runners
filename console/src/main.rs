@@ -114,6 +114,7 @@ async fn poll_host(app: &App, host: &Host) {
     }
     add_speeds(&old, &mut answer);
     add_usage(&old, &mut answer);
+    add_vm_usage(&old, &mut answer);
     log_changes(&host.name, &old, &answer);
     app.hosts.write().await.insert(host.name.clone(), answer);
 }
@@ -166,18 +167,7 @@ fn add_usage(old: &Value, new: &mut Value) {
         history.clear(); // restarted, or cores came or went
         memory.clear();
     } else {
-        let mut sample = vec![json!(now())];
-        for (a, b) in before.iter().zip(after) {
-            let grown = |i: usize| b[i].as_f64().unwrap_or(0.0) - a[i].as_f64().unwrap_or(0.0);
-            let (busy, all) = (grown(0), grown(1));
-            let percent = if all > 0.0 {
-                (100.0 * busy / all).clamp(0.0, 100.0)
-            } else {
-                0.0
-            };
-            sample.push(json!(percent.round() as u8));
-        }
-        history.push(json!(sample));
+        history.push(cpu_sample(before, after));
         let extra = history.len().saturating_sub(HISTORY);
         history.drain(..extra);
         memory.push(json!([
@@ -191,6 +181,61 @@ fn add_usage(old: &Value, new: &mut Value) {
     }
     new["facts"]["cpu"] = json!(history);
     new["facts"]["mem"] = json!(memory);
+}
+
+/// [now, all, each…] in percent, from two lists of `[busy, all]` ticks.
+fn cpu_sample(before: &[Value], after: &[Value]) -> Value {
+    let mut sample = vec![json!(now())];
+    for (a, b) in before.iter().zip(after) {
+        let grown = |i: usize| b[i].as_f64().unwrap_or(0.0) - a[i].as_f64().unwrap_or(0.0);
+        let (busy, all) = (grown(0), grown(1));
+        let percent = if all > 0.0 {
+            (100.0 * busy / all).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        sample.push(json!(percent.round() as u8));
+    }
+    json!(sample)
+}
+
+/// Adds `cpu_history` to each VM the console did not make, as a machine's: from the ticks the helper read
+/// (`cpu_use`), over the last five minutes.
+fn add_vm_usage(old: &Value, new: &mut Value) {
+    let before = old["runner"]["others"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for vm in new
+        .pointer_mut("/runner/others")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let Some(after) = vm["cpu_use"]["ticks"].as_array().cloned() else {
+            continue;
+        };
+        let was = before.iter().find(|b| b["name"] == vm["name"]);
+        let was_use = was.map_or(&Value::Null, |w| &w["cpu_use"]);
+        let mut history = was
+            .and_then(|w| w["cpu_history"].as_array().cloned())
+            .unwrap_or_default();
+        let passed = vm["cpu_use"]["clock"].as_f64().unwrap_or(0.0)
+            - was_use["clock"].as_f64().unwrap_or(f64::NAN);
+        match was_use["ticks"].as_array() {
+            // Asked again right after an action: measured from the older answer.
+            Some(_) if (0.0..1.0).contains(&passed) && !history.is_empty() => {
+                vm["cpu_use"] = was_use.clone();
+            }
+            Some(ticks) if ticks.len() == after.len() && passed >= 1.0 => {
+                history.push(cpu_sample(ticks, &after));
+                let extra = history.len().saturating_sub(HISTORY);
+                history.drain(..extra);
+            }
+            _ => history.clear(), // new, started again, or its vCPUs came or went
+        }
+        vm["cpu_history"] = json!(history);
+    }
 }
 
 fn add_speeds(old: &Value, new: &mut Value) {
@@ -497,6 +542,35 @@ mod tests {
         let mut restarted = answer(2.0, json!([[1, 2], [1, 1], [0, 1]]));
         add_usage(&again, &mut restarted);
         assert_eq!(restarted["facts"]["cpu"], json!([]));
+    }
+
+    #[test]
+    fn a_vms_cpu_use_comes_from_two_answers_too() {
+        let answer = |clock: f64, ticks: Value| {
+            json!({ "runner": { "others": [{ "name": "perf", "cpu": 2, "cpu_use": { "clock": clock, "ticks": ticks } },
+                { "name": "off", "status": "Stopped" }] } })
+        };
+        let history = |a: &Value| a["runner"]["others"][0]["cpu_history"].clone();
+        let mut first = answer(10.0, json!([[0, 2000], [0, 1000], [0, 1000]]));
+        add_vm_usage(&Value::Null, &mut first);
+        assert_eq!(history(&first), json!([]));
+        let mut second = answer(15.0, json!([[500, 3000], [500, 1500], [0, 1500]]));
+        add_vm_usage(&first, &mut second);
+        assert_eq!(
+            history(&second)[0].as_array().expect("numbers")[1..],
+            [json!(50), json!(100), json!(0)]
+        );
+        assert!(second["runner"]["others"][1]["cpu_history"].is_null());
+
+        let mut again = answer(15.3, json!([[510, 3030], [510, 1515], [0, 1515]]));
+        add_vm_usage(&second, &mut again);
+        assert_eq!(history(&again), history(&second));
+        assert_eq!(again["runner"]["others"][0]["cpu_use"]["clock"], 15.0);
+
+        // One vCPU less: the old samples don't compare.
+        let mut fewer = answer(20.0, json!([[600, 1000], [600, 1000]]));
+        add_vm_usage(&again, &mut fewer);
+        assert_eq!(history(&fewer), json!([]));
     }
 
     #[test]

@@ -26,6 +26,8 @@ export interface Agents { vms: Agent[]; room: number; pausable: number; idle_aft
  * `template` is the one runner VMs are copied from: it can't be deleted from here. */
 export interface Other {
   name: string; type: "virtual-machine" | "container"; status: string; since?: string; cpu?: number | null; memory?: number | null; template?: boolean;
+  /** As a machine's `cpu`: [time, all, vCPU 0, …] in percent. */
+  cpu_history?: number[][];
   mem_used?: number | null; disk_used?: number | null; disk_total?: number | null;
 }
 export interface Runner { others?: Other[] | null; access?: Access[] | null; sandbox?: Sandbox | null; agents?: Agents | null; net?: { cap: number; in_force: boolean; vms: VmNet[] } | null; installed: number; version: string | number; code?: string; stale?: string[]; slots: Slot[]; gpu: Gpu | null; pool: { total: number; used: number } | null }

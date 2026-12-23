@@ -133,17 +133,19 @@ function OtherRow({ of: v, host, runner, act }: { of: Other; host: Host; runner:
   const size = [v.cpu && `${v.cpu} ${v.cpu === 1 ? "CPU" : "CPUs"}`, memory && `${gib(memory)} GB`].filter(Boolean).join(", ");
   const container = v.type === "container";
   const doing = act.doing(`${host.name}/other-${v.name}`);
+  const cores = (v.cpu_history?.at(-1)?.length ?? 0) - 2;
   return (
     <li className="top">
       <div className="what">
-        <div className="line"><b>{container ? <Container className="soft" /> : <Monitor className="soft" />}{v.name}</b>{container && <span className="tag">Container</span>}<span className="soft">{size}</span></div>
+        <div className="line named"><b>{container ? <Container className="soft" /> : <Monitor className="soft" />}{v.name}</b>{container && <span className="tag">Container</span>}<span className="soft">{size}</span>
+          {runner.installed > 0 && v.template !== undefined && <OtherButtons of={v} host={host} act={act} />}</div>
         <div className="line">{doing ? <Plate is={["warn", doing, LoaderCircle]} /> : <Plate is={OTHER[v.status] ?? ["warn", v.status]} />}{v.status === "Running" && v.since && <span className="soft"><Since t={v.since} /></span>}</div>
+        {v.status === "Running" && v.cpu_history && <CpuGraphs history={v.cpu_history} core="vCPU" idle={cores > 0 ? `${cores} vCPUs` : "all its CPUs"} />}
         {(inMemory > 0 || onDisk > 0) && <div className="gauges">
           {inMemory > 0 && memory > 0 && <Gauge icon={MemoryStick} label="Memory" used={inMemory} total={memory} amount={`${gib(inMemory).toFixed(1)} / ${gib(memory)} GB`} text={`${percent(inMemory, memory)}, its file cache included`} />}
           {onDisk > 0 && disk > 0 && <Gauge icon={HardDrive} label="Disk" used={onDisk} total={disk} amount={ofTotal(onDisk, disk)} text={`${percent(onDisk, disk)} of its disk`} />}</div>}
         {v.status === "Running" && <VmInternet runner={runner} vm={v.name} />}
       </div>
-      {runner.installed > 0 && v.template !== undefined && <OtherButtons of={v} host={host} act={act} />}
     </li>
   );
 }
@@ -200,7 +202,7 @@ export function hostPanel(host: Host, act: Actions, release: Release): Body {
     alert: r?.slots.some(broken),
     body: <>
       <p className="soft">{[f.cpu_model || `${f.cpus} CPUs`, ...f.gpus.map((g) => g.match(/\[((?:GeForce|Radeon|RTX|Quadro|HD|UHD|Iris)[^\]]*)\]/)?.[1] ?? g)].join(" · ")}</p>
-      <CpuGraphs history={f.cpu ?? []} load={f.load} />
+      <CpuGraphs history={f.cpu ?? []} idle={`load ${f.load}`} />
       <MemoryGraph facts={f} note={r ? "VMs hold on to their memory while idle." : undefined} />
       <div className="gauges">
         <Gauge icon={HardDrive} label="Disk" limits used={f.disk_used_kb} total={f.disk_total_kb} amount={ofTotal(f.disk_used_kb * 1024, f.disk_total_kb * 1024)} text={`${percent(f.disk_used_kb, f.disk_total_kb)} of ${f.disk_path}`} />

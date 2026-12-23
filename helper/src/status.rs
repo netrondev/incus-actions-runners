@@ -220,6 +220,15 @@ impl Host {
                     out["memory"] = memory["total"].clone();
                 }
             }
+            if i.status == "Running" {
+                let usage = used.iter().find(|u| u["name"] == i.name.as_str());
+                let ns = usage.and_then(|u| u["state"]["cpu"]["usage"].as_f64());
+                // A container without a limit has the machine's.
+                let cpus = i.cpu.unwrap_or_else(|| {
+                    std::thread::available_parallelism().map_or(1, |n| n.get() as u64)
+                });
+                out["cpu_use"] = self.cpu_ticks(&i.name, cpus, ns);
+            }
             out
         };
         others.iter().map(one).collect()
